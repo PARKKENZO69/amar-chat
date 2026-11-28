@@ -695,6 +695,26 @@ input[type=text],input[type=email],input[type=password],input[type=datetime-loca
 @media(max-width:520px){#app{width:100%;max-width:none}.auth.neo-auth:before{inset:9px;border-radius:22px}.auth h1{font-size:27px}.tabs{font-size:11.5px}.row{padding:11px 12px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
+
+
+  /* Custom palette + compact mobile composer */
+  .theme-colors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:8px 0 12px}
+  .theme-colors label{display:flex;flex-direction:column;gap:5px;margin:0}
+  .theme-colors input[type=color]{width:100%;height:38px;border:1px solid var(--bd);border-radius:9px;background:var(--card);padding:2px;cursor:pointer}
+  body{background:var(--app-bg,var(--bg))}
+  #app{background:var(--app-bg,var(--bg))}
+  .card,.modal .mbox,.moremenu{background:var(--panel-bg,var(--card))}
+  .photo-attachment{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+  .media-download{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;background:var(--chip);color:var(--g);font-size:11px;font-weight:700;text-decoration:none}
+  .audio-download{flex:0 0 auto}
+  .moremenu{display:none;position:absolute;bottom:calc(100% + 8px);left:10px;z-index:30;min-width:165px;padding:7px;border:1px solid var(--bd);border-radius:14px;box-shadow:0 12px 32px #0002}
+  .moremenu.on{display:grid;gap:3px}
+  .moremenu button{border:0;background:transparent;color:var(--text);padding:10px 12px;text-align:left;border-radius:9px;font:inherit}
+  .moremenu button:active,.moremenu button:hover{background:var(--rowact)}
+  .bar{position:relative}
+  .bar .plusbtn{font-size:23px;font-weight:500;min-width:38px}
+  .b.swipe-replied{outline:2px solid var(--g);outline-offset:2px}
+  @media(max-width:600px){.theme-colors{grid-template-columns:repeat(2,minmax(0,1fr))}.bar{gap:5px;padding:7px}.bar textarea{min-width:0}.bar button.ph{min-width:34px;padding:7px}.bar .plusbtn{min-width:34px}}
 </style>
 </head>
 <body>
@@ -811,12 +831,12 @@ const REACTIONS = ['👍','❤️','😂','😮','😢','🔥'];
 const WALLPAPER_COLORS = ['#efeae2','#d9e8f5','#fce8d5','#e3f4e8','#eadcf8','#0b141a','#1b2832','#251c2b'];
 
 const THEME_PRESETS = {
-  teal: { label: 'Teal Classic', g: '#0f766e', gd: '#115e59', gl: '#14b8a6', me: '#d9fdd3', meDark: '#005c4b', bg: '#efeae2', bgDark: '#0b141a' },
-  messenger: { label: 'Messenger Blue', g: '#0084ff', gd: '#0062cc', gl: '#38bdf8', me: '#cce6ff', meDark: '#005bb5', bg: '#eef4fb', bgDark: '#0b1320' },
-  instagram: { label: 'Instagram Rose', g: '#e11d48', gd: '#9f1239', gl: '#f43f5e', me: '#ffe4e6', meDark: '#881337', bg: '#fff1f2', bgDark: '#1d0d13' },
-  telegram: { label: 'Telegram Sky', g: '#0284c7', gd: '#0369a1', gl: '#38bdf8', me: '#e0f2fe', meDark: '#075985', bg: '#f0f9ff', bgDark: '#0a1622' },
-  violet: { label: 'Royal Violet', g: '#7c3aed', gd: '#5b21b6', gl: '#a78bfa', me: '#ede9fe', meDark: '#4c1d95', bg: '#f4f0ff', bgDark: '#120e1f' },
-  snapchat: { label: 'Snap Amber', g: '#d97706', gd: '#92400e', gl: '#f59e0b', me: '#fef3c7', meDark: '#78350f', bg: '#fffbeb', bgDark: '#1c1508' }
+  teal: { label: 'Teal', g: '#0f766e', gd: '#115e59', gl: '#14b8a6', me: '#d9fdd3', meDark: '#005c4b', bg: '#efeae2', bgDark: '#0b141a' },
+  messenger: { label: 'Ocean Blue', g: '#0084ff', gd: '#0062cc', gl: '#38bdf8', me: '#cce6ff', meDark: '#005bb5', bg: '#eef4fb', bgDark: '#0b1320' },
+  instagram: { label: 'Rose', g: '#e11d48', gd: '#9f1239', gl: '#f43f5e', me: '#ffe4e6', meDark: '#881337', bg: '#fff1f2', bgDark: '#1d0d13' },
+  telegram: { label: 'Sky', g: '#0284c7', gd: '#0369a1', gl: '#38bdf8', me: '#e0f2fe', meDark: '#075985', bg: '#f0f9ff', bgDark: '#0a1622' },
+  violet: { label: 'Violet', g: '#7c3aed', gd: '#5b21b6', gl: '#a78bfa', me: '#ede9fe', meDark: '#4c1d95', bg: '#f4f0ff', bgDark: '#120e1f' },
+  snapchat: { label: 'Amber', g: '#d97706', gd: '#92400e', gl: '#f59e0b', me: '#fef3c7', meDark: '#78350f', bg: '#fffbeb', bgDark: '#1c1508' }
 };
 
 const STORY_GRADIENTS = [
@@ -1017,7 +1037,10 @@ function getThemeConfig() {
     preset: presetKey,
     accent: /^#[0-9a-f]{6}$/i.test(base.accent || '') ? base.accent : p.g,
     meColor: /^#[0-9a-f]{6}$/i.test(base.meColor || '') ? base.meColor : '',
-    chatBg: /^#[0-9a-f]{6}$/i.test(base.chatBg || '') ? base.chatBg : ''
+    chatBg: /^#[0-9a-f]{6}$/i.test(base.chatBg || '') ? base.chatBg : '',
+    appBg: /^#[0-9a-f]{6}$/i.test(base.appBg || '') ? base.appBg : '',
+    panelBg: /^#[0-9a-f]{6}$/i.test(base.panelBg || '') ? base.panelBg : '',
+    textColor: /^#[0-9a-f]{6}$/i.test(base.textColor || '') ? base.textColor : ''
   };
 }
 
@@ -1026,7 +1049,10 @@ function saveThemeConfig(cfg) {
     preset: THEME_PRESETS[cfg.preset] ? cfg.preset : 'teal',
     accent: /^#[0-9a-f]{6}$/i.test(cfg.accent || '') ? cfg.accent : '',
     meColor: /^#[0-9a-f]{6}$/i.test(cfg.meColor || '') ? cfg.meColor : '',
-    chatBg: /^#[0-9a-f]{6}$/i.test(cfg.chatBg || '') ? cfg.chatBg : ''
+    chatBg: /^#[0-9a-f]{6}$/i.test(cfg.chatBg || '') ? cfg.chatBg : '',
+    appBg: /^#[0-9a-f]{6}$/i.test(cfg.appBg || '') ? cfg.appBg : '',
+    panelBg: /^#[0-9a-f]{6}$/i.test(cfg.panelBg || '') ? cfg.panelBg : '',
+    textColor: /^#[0-9a-f]{6}$/i.test(cfg.textColor || '') ? cfg.textColor : ''
   };
   try { localStorage.setItem(themePrefKey(), JSON.stringify(clean)); } catch (e) {}
   if (profile) profile.customTheme = clean;
@@ -1475,6 +1501,10 @@ function applyTheme() {
   rootStyle.setProperty('--gd', dark ? '#0f172a' : preset.gd);
   rootStyle.setProperty('--me', meBubble);
   rootStyle.setProperty('--bg', canvasBg);
+  rootStyle.setProperty('--app-bg', cfg.appBg || (dark ? '#080d16' : '#f4f7fb'));
+  rootStyle.setProperty('--panel-bg', cfg.panelBg || (dark ? '#111827' : '#ffffff'));
+  if (cfg.textColor) rootStyle.setProperty('--text', cfg.textColor);
+  else rootStyle.removeProperty('--text');
   rootStyle.setProperty('--chip', dark ? '#1e293b' : `${accent}22`);
   rootStyle.setProperty('--chipt', dark ? '#f8fafc' : accent);
 
@@ -2563,19 +2593,9 @@ function profileView() {
               <span>${esc(v.label)}</span>
             </div>`).join('')}
         </div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">
-          <label class="hint" style="margin:0;display:flex;flex-direction:column;gap:4px">
-            <span>Accent</span>
-            <input type="color" id="th_acc" value="${esc(themeCfg.accent)}" style="width:100%;height:36px;border:1px solid var(--bd);border-radius:8px;background:none;padding:2px;cursor:pointer">
-          </label>
-          <label class="hint" style="margin:0;display:flex;flex-direction:column;gap:4px">
-            <span>My Bubble</span>
-            <input type="color" id="th_me" value="${esc(themeCfg.meColor || (darkOn ? '#005c4b' : '#d9fdd3'))}" style="width:100%;height:36px;border:1px solid var(--bd);border-radius:8px;background:none;padding:2px;cursor:pointer">
-          </label>
-          <label class="hint" style="margin:0;display:flex;flex-direction:column;gap:4px">
-            <span>Chat BG</span>
-            <input type="color" id="th_bg" value="${esc(themeCfg.chatBg || (darkOn ? '#0b141a' : '#efeae2'))}" style="width:100%;height:36px;border:1px solid var(--bd);border-radius:8px;background:none;padding:2px;cursor:pointer">
-          </label>
+        <div class="theme-colors">
+          ${[['Accent','th_acc',themeCfg.accent],['My Bubble','th_me',themeCfg.meColor || (darkOn ? '#005c4b' : '#d9fdd3')],['Chat Background','th_bg',themeCfg.chatBg || (darkOn ? '#0b141a' : '#efeae2')],['App Background','th_appbg',themeCfg.appBg || (darkOn ? '#080d16' : '#f4f7fb')],['Panel Color','th_panel',themeCfg.panelBg || (darkOn ? '#111827' : '#ffffff')],['Text Color','th_text',themeCfg.textColor || (darkOn ? '#f8fafc' : '#172033')]].map(([label,id,val]) => `
+            <label class="hint"><span>${label}</span><input type="color" id="${id}" value="${esc(val)}"></label>`).join('')}
         </div>
         <label class="hint"><b>🔤 Chat Text Size</b></label>
         <select id="pfs">
@@ -2692,24 +2712,30 @@ function profileView() {
       document.getElementById('th_acc').value = pr.g;
       document.getElementById('th_me').value = isDarkMode() ? pr.meDark : pr.me;
       document.getElementById('th_bg').value = isDarkMode() ? pr.bgDark : pr.bg;
-      saveThemeConfig({ preset: selectedPreset, accent: pr.g, meColor: document.getElementById('th_me').value, chatBg: document.getElementById('th_bg').value });
+      document.getElementById('th_appbg').value = isDarkMode() ? '#080d16' : '#f4f7fb';
+      document.getElementById('th_panel').value = isDarkMode() ? '#111827' : '#ffffff';
+      document.getElementById('th_text').value = isDarkMode() ? '#f8fafc' : '#172033';
+      saveThemeConfig({ preset: selectedPreset, accent: pr.g, meColor: document.getElementById('th_me').value, chatBg: document.getElementById('th_bg').value, appBg: document.getElementById('th_appbg').value, panelBg: document.getElementById('th_panel').value, textColor: document.getElementById('th_text').value });
     };
   });
 
-  ['th_acc', 'th_me', 'th_bg'].forEach(id => {
+  ['th_acc', 'th_me', 'th_bg', 'th_appbg', 'th_panel', 'th_text'].forEach(id => {
     document.getElementById(id).oninput = () => {
       saveThemeConfig({
         preset: selectedPreset,
         accent: document.getElementById('th_acc').value,
         meColor: document.getElementById('th_me').value,
-        chatBg: document.getElementById('th_bg').value
+        chatBg: document.getElementById('th_bg').value,
+        appBg: document.getElementById('th_appbg').value,
+        panelBg: document.getElementById('th_panel').value,
+        textColor: document.getElementById('th_text').value
       });
     };
   });
 
   document.getElementById('th_reset').onclick = () => {
     selectedPreset = 'teal';
-    saveThemeConfig({ preset: 'teal', accent: '', meColor: '', chatBg: '' });
+    saveThemeConfig({ preset: 'teal', accent: '', meColor: '', chatBg: '', appBg: '', panelBg: '', textColor: '' });
     toast('Theme reset to default');
     profileView();
   };
@@ -4527,8 +4553,8 @@ function chatView(cid, title, peerUid) {
         else if (isOpenedOnce) mediaBodyHtml = `<div class="viewonce opened">👁 Opened (Self-destructed)</div>`;
         else mediaBodyHtml = `<div class="viewonce openonce" data-mid="${esc(m.id)}"><span>👁</span><span>Tap to view once (Self-destructs)</span></div>`;
       } else {
-        if (img) mediaBodyHtml += `<img class="zoomimg" src="${esc(img)}" alt="">`;
-        if (aud) mediaBodyHtml += `<div class="mediarow"><audio controls preload="metadata" src="${esc(aud)}"></audio>${m.audioDuration ? `<span class="durbadge">${Math.floor(m.audioDuration / 60)}:${String(m.audioDuration % 60).padStart(2, '0')}</span>` : ''}<button type="button" class="spdbtn">1x</button></div>`;
+        if (img) mediaBodyHtml += `<div class="photo-attachment"><img class="zoomimg" src="${esc(img)}" alt=""><a class="media-download" href="${esc(img)}" download="amar-chat-photo-${esc(m.id || 'image')}.jpg" title="Download photo">⬇ Download</a></div>`;
+        if (aud) mediaBodyHtml += `<div class="mediarow"><audio controls preload="metadata" src="${esc(aud)}"></audio>${m.audioDuration ? `<span class="durbadge">${Math.floor(m.audioDuration / 60)}:${String(m.audioDuration % 60).padStart(2, '0')}</span>` : ''}<button type="button" class="spdbtn">1x</button><a class="media-download audio-download" href="${esc(aud)}" download="voice-message-${esc(m.id || 'audio')}.${(m.audioMime || '').includes('mp4') ? 'mp4' : (m.audioMime || '').includes('ogg') ? 'ogg' : 'webm'}" title="Download voice">⬇</a></div>`;
         if (fileObj) mediaBodyHtml += `<a class="filecard" href="${esc(safeMedia(fileObj.dataUrl))}" download="${esc(fileObj.name || 'document')}"><div class="ficon">📄</div><div class="fmeta"><div class="fname">${esc(fileObj.name || 'Document')}</div><div class="fsize">${esc(fmtBytes(fileObj.size || 0))} • Tap to download</div></div></a>`;
         if (m.text) mediaBodyHtml += `<span>${formatMessageBodyHtml(m.text, isBotMsg)}</span>${buildLinkPreviewHtml(m.text)}`;
         if (pollHtml) mediaBodyHtml += pollHtml;
@@ -4568,6 +4594,28 @@ function chatView(cid, title, peerUid) {
     }
 
     $ms.innerHTML = items.length ? (loadOldHtml + items.join('')) : `<div class="empty">${isBotChat ? '👋 Say Hi to Amar AI!' : 'No messages yet. Say Hi!'}</div>`;
+
+    // Mobile swipe gesture: swipe a message sideways to prepare a reply.
+    $ms.querySelectorAll('.b[data-id]').forEach(msgEl => {
+      let sx = 0, sy = 0, tracking = false;
+      msgEl.addEventListener('touchstart', ev => {
+        if (ev.touches.length !== 1) return;
+        sx = ev.touches[0].clientX; sy = ev.touches[0].clientY; tracking = true;
+      }, { passive: true });
+      msgEl.addEventListener('touchend', ev => {
+        if (!tracking || !ev.changedTouches.length) return;
+        tracking = false;
+        const dx = ev.changedTouches[0].clientX - sx, dy = ev.changedTouches[0].clientY - sy;
+        if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+        const mObj = msgs.find(x => x.id === msgEl.dataset.id);
+        if (!mObj || mObj.deleted) return;
+        replyState = { id: mObj.id, senderName: mObj.senderName || (mObj.senderId === me.uid ? 'You' : 'User'), preview: mObj.text || (mObj.file ? `📎 ${mObj.file.name}` : mObj.image ? '📷 Photo' : mObj.audio ? '🎤 Voice' : 'Message') };
+        const rt = document.getElementById('rtxt'), rb = document.getElementById('rbar'), txbox = document.getElementById('tx');
+        if (rt && rb) { rt.textContent = `Replying to ${replyState.senderName}: ${replyState.preview}`; rb.classList.add('on'); }
+        if (txbox) txbox.focus();
+        msgEl.classList.add('swipe-replied'); setTimeout(() => msgEl.classList.remove('swipe-replied'), 350);
+      }, { passive: true });
+    });
 
     const loBtn = document.getElementById('loadold');
     if (loBtn) loBtn.onclick = () => { msgLimit += 120; subscribeMessages(); };
@@ -4821,18 +4869,18 @@ function chatView(cid, title, peerUid) {
 
     slot.innerHTML = `
       <div class="bar">
-        <button class="ph" id="ebtn" title="Emoji">😊</button>
-        ${isBotChat ? '' : `
-          <button class="ph" id="pbtn" title="Photo">📷</button>
-          <button class="ph" id="cambtn" title="Camera">📸</button>
-          <button class="ph" id="docbtn" title="Document / File">📎</button>
-          <button class="ph" id="vobtn" title="View-Once Secret Photo">👁</button>
-        `}
+        ${isBotChat ? '' : `<button class="ph plusbtn" id="morebtn" title="More attachments">＋</button>
+          <div class="moremenu" id="moremenu">
+            <button type="button" id="pbtn">📷 Photo</button><button type="button" id="cambtn">📸 Camera</button>
+            <button type="button" id="docbtn">📎 File</button><button type="button" id="vobtn">👁 View once</button>
+            <button type="button" id="schbtn">⏰ Schedule</button>
+          </div>`}
         <input type="file" id="fi" accept="image/*" hidden>
         <input type="file" id="docfi" accept=".pdf,.doc,.docx,.txt,.zip,application/pdf,text/plain" hidden>
         <textarea id="tx" rows="1" placeholder="${isBotChat ? 'Ask Amar AI anything...' : esc(tr('msgPlaceholder'))}"></textarea>
-        <button class="ph" id="sttbtn" title="Voice Typing">🎙️</button>
-        ${isBotChat ? '' : `<button class="ph" id="mbtn" title="Voice Message">🎤</button><button class="ph" id="schbtn" title="Schedule Message">⏰</button>`}
+        <button class="ph" id="ebtn" title="Emoji">😊</button>
+        <button class="ph" id="sttbtn" title="Voice typing">🎙️</button>
+        ${isBotChat ? '' : `<button class="ph" id="mbtn" title="Voice message">🎤</button>`}
         <button id="sd" title="Send">➤</button>
       </div>`;
 
@@ -4842,6 +4890,9 @@ function chatView(cid, title, peerUid) {
     tx.style.height = Math.min(tx.scrollHeight, 110) + 'px';
 
     document.getElementById('ebtn').onclick = () => ep.classList.toggle('on');
+    const moreBtn = document.getElementById('morebtn'), moreMenu = document.getElementById('moremenu');
+    if (moreBtn && moreMenu) moreBtn.onclick = e => { e.stopPropagation(); moreMenu.classList.toggle('on'); };
+    if (moreMenu) moreMenu.querySelectorAll('button').forEach(b => b.addEventListener('click', () => moreMenu.classList.remove('on')));
     ep.querySelectorAll('button').forEach(b => { b.onclick = () => { tx.value += b.textContent; setDraft(cid, tx.value); tx.focus(); }; });
 
     const vobtn = document.getElementById('vobtn');
