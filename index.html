@@ -3881,18 +3881,7 @@ function openWallpaperModal(cid, currentWp) {
   };
 }
 
-async function getCameraConstraints(facingMode = 'user') {
-  return {
-    video: {
-      facingMode: { ideal: facingMode },
-      width: { ideal: 1280 },
-      height: { ideal: 720 }
-    },
-    audio: false
-  };
-}
-
-function openCameraModal(onCapture) {
+async function openCameraModal(onCapture) {
   let camStream = null, facing = 'environment';
   const modal = document.createElement('div'); modal.className = 'modal';
   modal.innerHTML = `
@@ -3937,36 +3926,6 @@ function openCameraModal(onCapture) {
   };
 }
 
-function openScheduleModal(initialText, onSchedule) {
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  const def = new Date(Date.now() + 10 * 60000);
-  const pad = n => String(n).padStart(2, '0');
-  const defStr = `${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())}T${pad(def.getHours())}:${pad(def.getMinutes())}`;
-  modal.innerHTML = `
-    <div class="mbox">
-      <div class="mhead"><span>⏰ Schedule Message</span><button type="button" id="sccl">✕</button></div>
-      <div class="mbody">
-        <input type="text" id="sctxt" value="${esc(initialText || '')}" placeholder="Message text...">
-        <label class="hint"><b>Send Date & Time</b></label>
-        <input type="datetime-local" id="sctime" value="${defStr}">
-        <button type="button" class="btn" id="scok">Schedule</button>
-      </div>
-    </div>`;
-  document.body.appendChild(modal);
-  modal.querySelector('#sccl').onclick = () => modal.remove();
-  modal.onclick = e => { if (e.target === modal) modal.remove(); };
-  modal.querySelector('#scok').onclick = () => {
-    const txt = modal.querySelector('#sctxt').value.trim();
-    const dtVal = modal.querySelector('#sctime').value;
-    if (!txt) return toast('Enter message text');
-    const ts = new Date(dtVal).getTime();
-    if (!dtVal || isNaN(ts) || ts <= Date.now()) return toast('Choose a future time');
-    modal.remove();
-    onSchedule(txt, ts);
-  };
-}
-
 function groupSettings(cid, meta) {
   stop(); currentScreenName = 'groupSettings'; pushSubScreenHistory('groupSettings'); applyTheme();
   const isAdmin = (meta.admins || []).includes(me.uid), members = meta.members || [], names = meta.memberNames || {}, unames = meta.memberUsernames || {};
@@ -3975,7 +3934,7 @@ function groupSettings(cid, meta) {
     <div class="pad">
       <div class="pav" id="gav">${avHtml(meta.groupIcon || '', meta.name, true)}</div>
       <input type="file" id="gfi" accept="image/*" hidden>
-      ${isAdmin ? `<div class="card"><label class="hint">Group Name</label><div class="addrow"><input type="text" id="gnm" value="${esc(meta.name || '')}"><button class="btn sm" id="gsave">${esc(tr('saveBtn'))}</button></div><div class="mrow" style="margin-top:10px"><span><b>🔒 Only Admins Can Send</b></span><input type="checkbox" id="grplock" ${meta.onlyAdminsSend ? 'checked' : ''}></div><div class="mrow"><span><b>🐢 Slow Mode (10s)</b></span><input type="checkbox" id="grpslow" ${meta.slowModeSec ? 'checked' : ''}></div></div><div class="card"><label class="hint">Add Member</label><div class="addrow"><input type="text" id="gun" placeholder="@username" autocapitalize="off"><button class="btn sm" id="gadd">Add</button></div><p class="err" id="gerr"></p></div>` : `<h2 style="text-align:center;margin-top:0">${esc(meta.name || 'Group')}</h2>`}
+      ${isAdmin ? `<div class="card"><label class="hint">Group Name</label><div class="addrow"><input type="text" id="gnm" value="${esc(meta.name || '')}"><button class="btn sm" id="gsave">${esc(tr('saveBtn'))}</button></div></div><div class="card"><label class="hint">Add Member</label><div class="addrow"><input type="text" id="gun" placeholder="@username" autocapitalize="off"><button class="btn sm" id="gadd">Add</button></div><p class="err" id="gerr"></p></div>` : `<h2 style="text-align:center;margin-top:0">${esc(meta.name || 'Group')}</h2>`}
       <div class="card"><div class="hint">Members (${members.length})</div>${members.map(uid => `<div class="mrow"><span class="gmem" data-uid="${esc(uid)}" style="cursor:pointer"><b>${esc(names[uid] || uid)}</b> ${unames[uid] ? `<span class="hint">@${esc(unames[uid])}</span>` : ''} ${(meta.admins || []).includes(uid) ? '<span class="chip" style="padding:2px 8px;font-size:11px">Admin</span>' : ''}</span>${isAdmin && uid !== me.uid ? `<button class="btn sm danger rm" data-u="${esc(uid)}" style="padding:5px 10px;font-size:12px">Remove</button>` : ''}</div>`).join('')}</div>
       <button class="btn danger" id="leave">Leave Group</button>
     </div>`;
@@ -3989,10 +3948,6 @@ function groupSettings(cid, meta) {
       catch (ex) { toast(ex.message); }
     };
     document.getElementById('gsave').onclick = async () => { const n = document.getElementById('gnm').value.trim(); if (!n) return; await db.collection('chats').doc(cid).update({ name: n }); toast('Saved'); };
-    const grplockEl = document.getElementById('grplock');
-    if (grplockEl) grplockEl.onchange = e => db.collection('chats').doc(cid).set({ onlyAdminsSend: e.target.checked }, { merge: true });
-    const grpslowEl = document.getElementById('grpslow');
-    if (grpslowEl) grpslowEl.onchange = e => db.collection('chats').doc(cid).set({ slowModeSec: e.target.checked ? 10 : 0 }, { merge: true });
     document.getElementById('gadd').onclick = async () => {
       const gerr = document.getElementById('gerr'); gerr.textContent = '';
       try {
@@ -4806,10 +4761,14 @@ function chatView(cid, title, peerUid) {
       });
 
       document.getElementById('schbtn').onclick = () => {
-        openScheduleModal(tx.value.trim(), (schedTxt, parsedTs) => {
-          tx.value = ''; tx.style.height = 'auto'; setDraft(cid, '');
-          sendPayload({ text: schedTxt }, parsedTs);
-        });
+        const t = tx.value.trim();
+        if (!t) return toast('Type a message first to schedule');
+        const dtStr = prompt('Schedule time (YYYY-MM-DD HH:MM, e.g. 2026-12-31 23:59):');
+        if (!dtStr) return;
+        const parsed = Date.parse(dtStr.replace(' ', 'T'));
+        if (!parsed || parsed <= Date.now() + 5000) return toast('Enter a valid future date & time');
+        tx.value = ''; tx.style.height = 'auto'; setDraft(cid, '');
+        sendPayload({ text: t }, parsed);
       };
     }
 
@@ -4830,20 +4789,10 @@ function chatView(cid, title, peerUid) {
       };
     } else if (sttBtn) sttBtn.style.display = 'none';
 
-    let lastGroupSentAt = 0;
     const send = () => {
       const t = tx.value.trim(); if (!t) return;
-      const isGrpAdmin = !meta.isGroup || (meta.admins || []).includes(me.uid);
-      if (meta.isGroup && meta.onlyAdminsSend && !isGrpAdmin) {
-        return toast('🔒 Only admins can send messages in this group');
-      }
-      if (meta.isGroup && meta.slowModeSec && !isGrpAdmin) {
-        const waitLeft = Math.ceil((lastGroupSentAt + meta.slowModeSec * 1000 - Date.now()) / 1000);
-        if (waitLeft > 0) return toast(`🐢 Slow mode: wait ${waitLeft}s`);
-      }
       tx.value = ''; tx.style.height = 'auto'; ep.classList.remove('on'); mpop.style.display = 'none';
       setDraft(cid, '');
-      if (meta.isGroup) lastGroupSentAt = Date.now();
       sendPayload({ text: t });
     };
     document.getElementById('sd').onclick = send;
@@ -4856,11 +4805,7 @@ function chatView(cid, title, peerUid) {
         const m = tx.value.match(/(?:^|\s)@([a-z0-9_]*)$/i);
         if (m) {
           const q = m[1].toLowerCase();
-          const cands = (meta.members || []).filter(u => u !== me.uid).map(u => {
-            const nm = meta.memberNames?.[u] || 'User';
-            const rawUn = meta.memberUsernames?.[u] || nm.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
-            return { name: nm, un: rawUn };
-          }).filter(x => x.un.toLowerCase().includes(q) || x.name.toLowerCase().includes(q));
+          const cands = (meta.members || []).filter(u => u !== me.uid).map(u => ({ name: meta.memberNames?.[u] || 'User', un: meta.memberUsernames?.[u] || '' })).filter(x => x.un && x.un.toLowerCase().startsWith(q));
           if (cands.length) {
             mpop.style.display = 'block';
             mpop.innerHTML = cands.map(c => `<div class="mrow mitem" data-u="${esc(c.un)}" style="padding:8px 12px;cursor:pointer"><b>${esc(c.name)}</b> <span class="hint" style="margin:0">@${esc(c.un)}</span></div>`).join('');
