@@ -707,14 +707,41 @@ input[type=text],input[type=email],input[type=password],input[type=datetime-loca
   .photo-attachment{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
   .media-download{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;background:var(--chip);color:var(--g);font-size:11px;font-weight:700;text-decoration:none}
   .audio-download{flex:0 0 auto}
-  .moremenu{display:none;position:absolute;bottom:calc(100% + 8px);left:10px;z-index:30;min-width:165px;padding:7px;border:1px solid var(--bd);border-radius:14px;box-shadow:0 12px 32px #0002}
+  .moremenu{display:none;position:absolute;bottom:calc(100% + 8px);left:10px;z-index:30;width:210px;max-width:calc(100vw - 36px);padding:7px;border:1px solid var(--bd);border-radius:14px;box-shadow:0 12px 32px #0002}
   .moremenu.on{display:grid;gap:3px}
-  .moremenu button{border:0;background:transparent;color:var(--text);padding:10px 12px;text-align:left;border-radius:9px;font:inherit}
+  .moremenu button{width:100%;min-width:0;display:flex;align-items:center;gap:12px;white-space:nowrap;box-sizing:border-box;border:0;background:transparent;color:var(--text);padding:11px 12px;text-align:left;border-radius:9px;font:inherit;font-size:14px;line-height:1.25}
   .moremenu button:active,.moremenu button:hover{background:var(--rowact)}
+  .moremenu .menu-ico{width:25px;flex:0 0 25px;text-align:center;font-size:19px;line-height:1}
+  .moremenu .menu-state{margin-left:auto;width:7px;height:7px;border-radius:50%;background:transparent}
+  .moremenu #vobtn.active .menu-state{background:var(--g);box-shadow:0 0 0 3px color-mix(in srgb,var(--g) 18%,transparent)}
   .bar{position:relative}
   .bar .plusbtn{font-size:23px;font-weight:500;min-width:38px}
   .b.swipe-replied{outline:2px solid var(--g);outline-offset:2px}
   @media(max-width:600px){.theme-colors{grid-template-columns:repeat(2,minmax(0,1fr))}.bar{gap:5px;padding:7px}.bar textarea{min-width:0}.bar button.ph{min-width:34px;padding:7px}.bar .plusbtn{min-width:34px}}
+
+/* Dark-mode surface consistency: keep every popup readable in dark mode. */
+body.dark .moremenu,
+body.dark .menu,
+body.dark .card,
+body.dark .modal .mbox,
+body.dark .popover,
+body.dark .dropdown,
+body.dark .context-menu {
+  background-color: var(--panel-bg, #111827) !important;
+  color: var(--text, #e8eef8) !important;
+  border-color: var(--bd, #253248);
+}
+body.dark .moremenu button,
+body.dark .menu button,
+body.dark .card,
+body.dark .modal .mbox {
+  color: var(--text, #e8eef8);
+}
+body.dark .moremenu button:hover,
+body.dark .moremenu button:focus-visible {
+  background: var(--rowact, #1b2c46);
+}
+
 </style>
 </head>
 <body>
@@ -1128,37 +1155,22 @@ function shrinkDataUrl(dataUrl, maxSide = 240, quality = 0.62) {
 }
 
 async function uploadProfilePhoto(dataUrl, onProgress = () => {}) {
-  if (!me?.uid) throw new Error('Your session expired. Please sign in again.');
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) throw new Error('Please choose a valid image.');
-  const compact = await shrinkDataUrl(dataUrl, 640, 0.78);
-  const response = await fetch(compact);
-  const blob = await response.blob();
-  if (!blob.size || blob.size > 700 * 1024) throw new Error('Photo could not be compressed. Choose another image.');
-  // Firebase Storage is preferred: other users receive a small HTTPS URL, not a base64 blob.
-  if (storage) {
-    const path = `users/${me.uid}/profile/${Date.now()}-${Math.random().toString(36).slice(2,8)}.jpg`;
-    try {
-      const ref = storage.ref().child(path);
-      const task = ref.put(blob, { contentType: 'image/jpeg', cacheControl: 'public,max-age=3600' });
-      await new Promise((resolve, reject) => {
-        task.on('state_changed', snap => {
-          const pct = snap.totalBytes ? Math.round(snap.bytesTransferred / snap.totalBytes * 95) : 10;
-          onProgress(pct);
-        }, reject, resolve);
-      });
-      const url = await ref.getDownloadURL();
-      onProgress(100);
-      return url;
-    } catch (storageError) {
-      // Older Firebase projects may not have Storage rules enabled; retain compatibility.
-      console.warn('Storage upload unavailable; using compact Firestore photo fallback.', storageError);
-    }
+  if (!me || !me.uid) throw new Error('Signed out.');
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    throw new Error('Please choose a valid image.');
   }
-  let fallback = await shrinkDataUrl(compact, 240, 0.58);
-  if (fallback.length > 135000) fallback = await shrinkDataUrl(compact, 160, 0.42);
-  if (fallback.length > 140000) throw new Error('Photo is too large for the current Firebase setup. Enable Firebase Storage rules and retry.');
+
+  // Keep the original working Firestore-based upload flow.
+  // This avoids hanging indefinitely when Firebase Storage is unavailable
+  // or its bucket/rules are not configured for this project.
+  let compact = await shrinkDataUrl(dataUrl, 240, 0.62);
+  if (compact.length > 105000) compact = await shrinkDataUrl(dataUrl, 180, 0.48);
+  if (compact.length > 135000) compact = await shrinkDataUrl(dataUrl, 140, 0.40);
+  if (!compact || compact.length > 140000) {
+    throw new Error('Photo is too large. Please choose a smaller image.');
+  }
   onProgress(100);
-  return fallback;
+  return compact;
 }
 
 function compressProfilePhoto(file, maxSide = 720, quality = 0.8) {
@@ -1492,8 +1504,10 @@ function applyTheme() {
   const cfg = getThemeConfig();
   const preset = THEME_PRESETS[cfg.preset] || THEME_PRESETS.teal;
   const accent = cfg.accent || preset.g;
-  const meBubble = cfg.meColor || (dark ? preset.meDark : preset.me);
-  const canvasBg = cfg.chatBg || (dark ? preset.bgDark : preset.bg);
+  // Light custom surfaces must not leak into dark mode. Otherwise popups
+  // (especially the attachment menu) keep a white background with pale text.
+  const meBubble = dark ? preset.meDark : (cfg.meColor || preset.me);
+  const canvasBg = dark ? preset.bgDark : (cfg.chatBg || preset.bg);
 
   const rootStyle = document.documentElement.style;
   rootStyle.setProperty('--g', accent);
@@ -1501,10 +1515,9 @@ function applyTheme() {
   rootStyle.setProperty('--gd', dark ? '#0f172a' : preset.gd);
   rootStyle.setProperty('--me', meBubble);
   rootStyle.setProperty('--bg', canvasBg);
-  rootStyle.setProperty('--app-bg', cfg.appBg || (dark ? '#080d16' : '#f4f7fb'));
-  rootStyle.setProperty('--panel-bg', cfg.panelBg || (dark ? '#111827' : '#ffffff'));
-  if (cfg.textColor) rootStyle.setProperty('--text', cfg.textColor);
-  else rootStyle.removeProperty('--text');
+  rootStyle.setProperty('--app-bg', dark ? '#080d16' : (cfg.appBg || '#f4f7fb'));
+  rootStyle.setProperty('--panel-bg', dark ? '#111827' : (cfg.panelBg || '#ffffff'));
+  rootStyle.setProperty('--text', dark ? '#e8eef8' : (cfg.textColor || '#172033'));
   rootStyle.setProperty('--chip', dark ? '#1e293b' : `${accent}22`);
   rootStyle.setProperty('--chipt', dark ? '#f8fafc' : accent);
 
@@ -3376,23 +3389,46 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
     };
 
     document.getElementById('feed_post_btn').onclick = async () => {
+      const postBtn = document.getElementById('feed_post_btn');
       const txt = document.getElementById('feed_txt').value.trim();
       if (!txt && !pickedPostImg) return toast('Write something or attach a photo');
+      if (postBtn.disabled) return;
+      postBtn.disabled = true;
+      const oldLabel = postBtn.textContent;
+      postBtn.textContent = 'Posting…';
       try {
-        const cs = await db.collection('chats').where('members', 'array-contains', me.uid).limit(150).get();
+        // The audience list is based on existing chat contacts. Always include
+        // the author so their own post is visible even if contact lookup fails.
         const ids = new Set([me.uid]);
-        cs.docs.forEach(d => (d.data().members || []).forEach(u => { if (u !== AI_BOT_ID) ids.add(u); }));
-        await db.collection('feedPosts').add({
+        try {
+          const cs = await db.collection('chats').where('members', 'array-contains', me.uid).limit(150).get();
+          cs.docs.forEach(d => (d.data().members || []).forEach(u => {
+            if (u && u !== AI_BOT_ID) ids.add(u);
+          }));
+        } catch (contactErr) {
+          console.warn('Feed contact lookup failed; posting to own feed only.', contactErr);
+        }
+        const postData = {
           uid: me.uid, userName: myName(), photo: safeChatPhotoField(profilePhotoOf(profile)),
           text: txt, image: pickedPostImg || '', likes: [], comments: [],
           visibleTo: [...ids].slice(0, 200),
           createdAtMs: Date.now(), createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
+        };
+        const postRef = await db.collection('feedPosts').add(postData);
+        // Render immediately for the author; do not wait for the realtime query.
+        feedPosts = [{ id: postRef.id, ...postData }, ...feedPosts.filter(p => p.id !== postRef.id)];
+        renderFeed();
         document.getElementById('feed_txt').value = '';
         pickedPostImg = '';
         document.getElementById('feed_prev').style.display = 'none';
         toast('Posted to Feed!');
-      } catch (e) { toast('Post error: ' + e.message); }
+      } catch (e) {
+        console.error('Feed post failed:', e);
+        toast('Post failed: ' + (e.code || e.message || 'Check Firestore permissions.'));
+      } finally {
+        postBtn.disabled = false;
+        postBtn.textContent = oldLabel;
+      }
     };
 
     const renderFeed = () => {
@@ -3441,12 +3477,38 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       });
     };
 
-    addSub(subscribeWithIndexFallback(
-      db.collection('feedPosts').where('visibleTo', 'array-contains', me.uid).orderBy('createdAtMs', 'desc').limit(50),
-      db.collection('feedPosts').where('visibleTo', 'array-contains', me.uid).limit(50),
-      snap => { feedPosts = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)); renderFeed(); },
-      () => renderFeed()
-    ));
+    // Subscribe to own posts separately from audience posts. This prevents
+    // older documents (or posts with a missing visibleTo field) disappearing
+    // from the author's feed. Merge both streams by document ID.
+    const feedBuckets = { own: [], audience: [] };
+    const mergeFeedBuckets = () => {
+      const byId = new Map();
+      [...feedBuckets.own, ...feedBuckets.audience].forEach(p => byId.set(p.id, p));
+      feedPosts = [...byId.values()].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)).slice(0, 100);
+      renderFeed();
+    };
+    // Feed queries intentionally avoid orderBy(). Sorting is done in mergeFeedBuckets(),
+    // so Firestore does not require a composite index for these two listeners.
+    addSub(db.collection('feedPosts')
+      .where('uid', '==', me.uid)
+      .limit(100)
+      .onSnapshot(snap => {
+        feedBuckets.own = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        mergeFeedBuckets();
+      }, err => {
+        console.error('Own feed listener failed:', err);
+        toast('Your posts could not load: ' + (err.code || err.message || 'Check Firestore Rules.'));
+      }));
+    addSub(db.collection('feedPosts')
+      .where('visibleTo', 'array-contains', me.uid)
+      .limit(100)
+      .onSnapshot(snap => {
+        feedBuckets.audience = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        mergeFeedBuckets();
+      }, err => {
+        console.error('Friends feed listener failed:', err);
+        toast('Friends feed could not load: ' + (err.code || err.message || 'Check Firestore Rules.'));
+      }));
     return;
   }
 
@@ -4871,9 +4933,10 @@ function chatView(cid, title, peerUid) {
       <div class="bar">
         ${isBotChat ? '' : `<button class="ph plusbtn" id="morebtn" title="More attachments">＋</button>
           <div class="moremenu" id="moremenu">
-            <button type="button" id="pbtn">📷 Photo</button><button type="button" id="cambtn">📸 Camera</button>
-            <button type="button" id="docbtn">📎 File</button><button type="button" id="vobtn">👁 View once</button>
-            <button type="button" id="schbtn">⏰ Schedule</button>
+            <button type="button" id="pbtn"><span class="menu-ico">🖼️</span><span>Gallery</span></button>
+            <button type="button" id="cambtn"><span class="menu-ico">📸</span><span>Camera</span></button>
+            <button type="button" id="docbtn"><span class="menu-ico">📎</span><span>File</span></button>
+            <button type="button" id="vobtn" title="The next photo will disappear after it is viewed"><span class="menu-ico">👁️</span><span>View once</span><span class="menu-state" aria-hidden="true"></span></button>
           </div>`}
         <input type="file" id="fi" accept="image/*" hidden>
         <input type="file" id="docfi" accept=".pdf,.doc,.docx,.txt,.zip,application/pdf,text/plain" hidden>
@@ -4897,11 +4960,13 @@ function chatView(cid, title, peerUid) {
 
     const vobtn = document.getElementById('vobtn');
     if (vobtn) {
+      vobtn.classList.toggle('active', !!viewOnceNext);
+      vobtn.setAttribute('aria-pressed', String(!!viewOnceNext));
       vobtn.onclick = () => {
         viewOnceNext = !viewOnceNext;
-        vobtn.style.background = viewOnceNext ? 'var(--g)' : '';
-        vobtn.style.color = viewOnceNext ? '#fff' : '';
-        toast(viewOnceNext ? '👁 View-Once ON for next photo!' : 'View-Once OFF');
+        vobtn.classList.toggle('active', viewOnceNext);
+        vobtn.setAttribute('aria-pressed', String(viewOnceNext));
+        toast(viewOnceNext ? '👁️ View once is ON for the next photo.' : 'View once is OFF.');
       };
     }
 
@@ -4940,16 +5005,6 @@ function chatView(cid, title, peerUid) {
         toast(tr('voiceSent'));
       });
 
-      document.getElementById('schbtn').onclick = () => {
-        const t = tx.value.trim();
-        if (!t) return toast('Type a message first to schedule');
-        const dtStr = prompt('Schedule time (YYYY-MM-DD HH:MM, e.g. 2026-12-31 23:59):');
-        if (!dtStr) return;
-        const parsed = Date.parse(dtStr.replace(' ', 'T'));
-        if (!parsed || parsed <= Date.now() + 5000) return toast('Enter a valid future date & time');
-        tx.value = ''; tx.style.height = 'auto'; setDraft(cid, '');
-        sendPayload({ text: t }, parsed);
-      };
     }
 
     const sttBtn = document.getElementById('sttbtn');
