@@ -765,7 +765,6 @@ body.dark .moremenu button:focus-visible {
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-functions-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
 <script>
 const firebaseConfig = {
@@ -777,7 +776,12 @@ const firebaseConfig = {
   appId: "1:125656305932:web:c3fabc5da8929a7874f929"
 };
 
-const CUSTOM_TURN_SERVERS = []; // Never ship long-lived TURN credentials in browser code.
+const TURN_URLS = [
+  'turn:global.relay.metered.ca:80',
+  'turn:global.relay.metered.ca:80?transport=tcp',
+  'turn:global.relay.metered.ca:443',
+  'turns:global.relay.metered.ca:443?transport=tcp'
+];
 
 
 /* ---------- SELF-CONTAINED PWA + ICON BOOTSTRAP ---------- */
@@ -832,7 +836,6 @@ firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
 const storage = firebase.storage ? firebase.storage() : null;
-const functions = firebase.app().functions('us-central1');
 
 window.amarAiReady = true;
 const MAX_FREE_MEDIA_CHARS = 620000;
@@ -885,21 +888,26 @@ const STUN_SERVERS = [
 let rtcCfgCache = null, rtcCfgAt = 0;
 async function getRtcCfg(force = false) {
   if (!force && rtcCfgCache && Date.now() - rtcCfgAt < 10 * 60 * 1000) return rtcCfgCache;
-  let ice = [...STUN_SERVERS];
-  // Deploy a callable Cloud Function named getIceServers that returns short-lived TURN credentials.
-  // Without it, STUN-only calling remains available but may fail on restrictive/mobile networks.
+  const ice = [...STUN_SERVERS];
+  let hasTurn = false;
+  // TURN username/password Firestore er config/turn document theke ashe (code er moddhe lekha nei).
   try {
-    if (functions?.httpsCallable) {
-      const result = await functions.httpsCallable('getIceServers')({});
-      const servers = result?.data?.iceServers;
-      if (Array.isArray(servers) && servers.length) ice = [...ice, ...servers];
+    if (auth.currentUser) {
+      const snap = await db.collection('config').doc('turn').get();
+      const t = snap.exists ? snap.data() : {};
+      const username = String(t.username || '').trim(), credential = String(t.credential || '').trim();
+      if (username && credential) {
+        ice.push({ urls: TURN_URLS, username, credential });
+        hasTurn = true;
+      }
     }
-  } catch (e) { console.warn('Ephemeral TURN configuration unavailable; using STUN fallback.'); }
-  rtcCfgCache = { iceServers: ice, iceCandidatePoolSize: 6, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
+  } catch (e) { console.warn('TURN config load failed:', e.code || e.message); }
+  const cfg = { iceServers: ice, iceCandidatePoolSize: 6, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
+  // TURN chara config cache kora hoy na, jate porer call e abar try kore.
+  rtcCfgCache = hasTurn ? cfg : null;
   rtcCfgAt = Date.now();
-  return rtcCfgCache;
+  return cfg;
 }
-setTimeout(() => { getRtcCfg(); }, 2500);
 
 const I18N = {
   banglish: {
@@ -1015,8 +1023,6 @@ const vaultPinKey = () => `amar_vault_pin_${me?.uid || 'guest'}`;
 const foldersKey = () => `amar_folders_${me?.uid || 'guest'}`;
 const remindersKey = () => `amar_reminders_${me?.uid || 'guest'}`;
 const notesKey = () => `amar_notes_${me?.uid || 'guest'}`;
-const sessionsKey = () => `amar_sessions_${me?.uid || 'guest'}`;
-const myNoteBubbleKey = () => `amar_mynotebubble_${me?.uid || 'guest'}`;
 const streakKey = cid => `amar_streak_${me?.uid || 'guest'}_${cid}`;
 const fontScaleKey = () => `amar_fs_${me?.uid || 'guest'}`;
 const closeFriendsKey = () => `amar_cf_${me?.uid || 'guest'}`;
@@ -1696,7 +1702,13 @@ async function flushOutboxAndScheduled() {
           await directSendToFirestore(item.chatId, item.payload, item.chatMetaSnapshot || {});
           currentQueue = currentQueue.filter(x => x.id !== item.id);
           saveOutbox(currentQueue);
-        } catch (e) {}
+        } catch (e) {
+          if (e?.code === 'permission-denied') {
+            currentQueue = currentQueue.filter(x => x.id !== item.id);
+            saveOutbox(currentQueue);
+            toast('A queued message could not be sent.');
+          }
+        }
       }
     }
     const now = Date.now();
@@ -2490,40 +2502,25 @@ function openRemindersModal() {
 
 function openSessionsModal() {
   const modal = document.createElement('div'); modal.className = 'modal';
-  const ensureS = () => {
-    let list = [];
-    try { list = JSON.parse(localStorage.getItem(sessionsKey()) || '[]'); } catch (e) {}
-    const ua = navigator.userAgent || 'Browser';
-    const plat = /android/i.test(ua) ? 'Android Web' : /iphone|ipad/i.test(ua) ? 'iOS Web' : /mac/i.test(ua) ? 'macOS Browser' : /win/i.test(ua) ? 'Windows Browser' : 'Web Session';
-    if (!list.length) {
-      list = [
-        { id: 'cur', device: plat, detail: ua.slice(0, 60), current: true },
-        { id: 'old1', device: 'Chrome • Dhaka, BD', detail: 'Desktop Session', current: false }
-      ];
-      localStorage.setItem(sessionsKey(), JSON.stringify(list));
-    }
-    return list;
-  };
-  const renderS = () => {
-    const list = ensureS();
-    modal.innerHTML = `
-      <div class="mbox">
-        <div class="mhead"><span>📱 Active Device Sessions</span><button id="sescl">✕</button></div>
-        <div class="mbody">
-          ${list.map(s => `<div class="mrow"><div><b>${esc(s.device)}</b> ${s.current ? '<span class="aibadge">THIS DEVICE</span>' : ''}<div class="hint" style="margin:2px 0 0;font-size:11px">${esc(s.detail)}</div></div></div>`).join('')}
-          <button class="btn danger" id="sesout" style="margin-top:12px">🚪 Logout Other Devices</button>
-        </div>
-      </div>`;
-    modal.querySelector('#sescl').onclick = () => modal.remove();
-    modal.onclick = e => { if (e.target === modal) modal.remove(); };
-    modal.querySelector('#sesout').onclick = () => {
-      localStorage.setItem(sessionsKey(), JSON.stringify(list.filter(x => x.current)));
-      toast('Other sessions signed out');
-      renderS();
-    };
+  const ua = navigator.userAgent || '';
+  const plat = /android/i.test(ua) ? 'Android phone' : /iphone|ipad/i.test(ua) ? 'iPhone / iPad' : /mac/i.test(ua) ? 'Mac' : /win/i.test(ua) ? 'Windows PC' : 'Web browser';
+  modal.innerHTML = `
+    <div class="mbox">
+      <div class="mhead"><span>🔐 Account Security</span><button id="sescl">✕</button></div>
+      <div class="mbody">
+        <div class="mrow"><div><b>${esc(plat)}</b> <span class="aibadge">THIS DEVICE</span></div></div>
+        <p class="hint">This app cannot list your other logged-in devices. If you think someone else is using your account, reset your password. Other devices will then need to sign in again (this can take up to about 1 hour).</p>
+        <button class="btn danger" id="sesreset" style="margin-top:8px">📧 Send password reset email</button>
+      </div>
+    </div>`;
+  modal.querySelector('#sescl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  modal.querySelector('#sesreset').onclick = async e => {
+    e.target.disabled = true;
+    try { await auth.sendPasswordResetEmail(me.email); toast('Reset link sent. Check your email.'); }
+    catch (ex) { toast(ex.message); e.target.disabled = false; }
   };
   document.body.appendChild(modal);
-  renderS();
 }
 
 function openProfileQrModal() {
@@ -2667,7 +2664,7 @@ function profileView() {
         <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">
           <button type="button" class="btn sm sec" id="biobtn" style="flex:1">${bioOn ? '✅ Fingerprint / Biometric Active' : '👆 Enable Fingerprint / Biometric'}</button>
           ${bioOn ? '<button type="button" class="btn sm danger" id="biooff">Off</button>' : ''}
-          <button type="button" class="btn sm sec" id="sessbtn" style="width:100%;margin-top:6px">📱 Active Device Sessions</button>
+          <button type="button" class="btn sm sec" id="sessbtn" style="width:100%;margin-top:6px">🔐 Account Security</button>
         </div>
       </div>
       <button class="btn" id="psv" style="margin-bottom:14px">${esc(tr('saveBtn'))}</button>
@@ -2931,7 +2928,7 @@ function profileView() {
       await me.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(me.email, cur));
       stopPresence();
       const del = db.batch();
-      del.delete(privRef()); del.delete(db.collection('presence').doc(me.uid));
+      del.delete(privRef()); del.delete(db.collection('presence').doc(me.uid)); del.delete(db.collection('notes').doc(me.uid));
       if (profile.username) del.delete(db.collection('usernames').doc(profile.username));
       del.delete(db.collection('users').doc(me.uid));
       await del.commit(); localStorage.removeItem(pinKey()); localStorage.removeItem(bioCredKey()); await me.delete();
@@ -3194,6 +3191,36 @@ async function sendStatusReply(statusObj, replyText) {
   toast('Reply sent');
 }
 
+/* Friend = je chat e ami nije add/accept/message korechi (message request noy). */
+async function getFriendIds() {
+  const snap = await db.collection('chats').where('members', 'array-contains', me.uid).limit(200).get();
+  const ids = new Set();
+  snap.docs.forEach(d => {
+    const c = d.data();
+    if (!c.acceptedBy?.[me.uid] && c.lastSender !== me.uid) return;
+    (c.members || []).forEach(u => { if (u && u !== me.uid && u !== AI_BOT_ID) ids.add(u); });
+  });
+  return [...ids].filter(u => !myBlocked().includes(u)).slice(0, 199);
+}
+
+/* Purono post ar note e notun friend der jog kore, block kora der bad dey. */
+let audienceSyncRunning = false;
+async function syncMyAudience() {
+  if (!me || audienceSyncRunning) return;
+  audienceSyncRunning = true;
+  const uid = me.uid;
+  try {
+    const visibleTo = [uid, ...(await getFriendIds())];
+    const key = [...visibleTo].sort().join('|');
+    const differs = old => [...(old || [])].sort().join('|') !== key;
+    const posts = await db.collection('feedPosts').where('uid', '==', uid).limit(100).get();
+    await Promise.all(posts.docs.filter(d => differs(d.data().visibleTo)).map(d => d.ref.update({ visibleTo })));
+    const noteRef = db.collection('notes').doc(uid), note = await noteRef.get();
+    if (note.exists && differs(note.data().visibleTo)) await noteRef.update({ visibleTo });
+  } catch (e) { console.warn('Audience sync failed:', e.code || e.message); }
+  finally { audienceSyncRunning = false; }
+}
+
 function chatTitle(c) {
   if (c.isBot || c.id === `ai_${me?.uid}`) return AI_BOT_NAME;
   const nick = getChatNick(c.id);
@@ -3273,6 +3300,8 @@ function fetchUserProfileCached(uid, onLoaded) {
 function home(activeTab = 'chats', showArchived = false, showRequests = false) {
   stop(); currentScreenName = 'home'; ensureRootHistoryAnchor(); applyTheme();
   let allChats = [], statusDocs = [], callLogs = [], feedPosts = [], searchTerm = '';
+  let myNote = null, friendNotes = {};
+  const noteText = n => (n && Date.now() - (n.createdAtMs || 0) < 86400000) ? String(n.text || '') : '';
 
   const aiHist = getAiHistory(me?.uid), lastAi = aiHist[aiHist.length - 1];
   const aiSyntheticChat = {
@@ -3407,21 +3436,12 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       const oldLabel = postBtn.textContent;
       postBtn.textContent = 'Posting…';
       try {
-        // The audience list is based on existing chat contacts. Always include
-        // the author so their own post is visible even if contact lookup fails.
-        const ids = new Set([me.uid]);
-        try {
-          const cs = await db.collection('chats').where('members', 'array-contains', me.uid).limit(150).get();
-          cs.docs.forEach(d => (d.data().members || []).forEach(u => {
-            if (u && u !== AI_BOT_ID) ids.add(u);
-          }));
-        } catch (contactErr) {
-          console.warn('Feed contact lookup failed; posting to own feed only.', contactErr);
-        }
+        // Friend list load fail korle post kora hobe na, jate "shudhu nijer" post na hoy.
+        const visibleTo = [me.uid, ...(await getFriendIds())];
         const postData = {
           uid: me.uid, userName: myName(), photo: safeChatPhotoField(profilePhotoOf(profile)),
           text: txt, image: pickedPostImg || '', likes: [], comments: [],
-          visibleTo: [...ids].slice(0, 200),
+          visibleTo,
           createdAtMs: Date.now(), createdAt: firebase.firestore.FieldValue.serverTimestamp()
         };
         const postRef = await db.collection('feedPosts').add(postData);
@@ -3472,20 +3492,25 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       ls.querySelectorAll('.fplike').forEach(b => b.onclick = async () => {
         const post = feedPosts.find(x => x.id === b.dataset.id); if (!post) return;
         const FV = firebase.firestore.FieldValue, has = (post.likes || []).includes(me.uid);
-        await db.collection('feedPosts').doc(post.id).update({ likes: has ? FV.arrayRemove(me.uid) : FV.arrayUnion(me.uid) });
+        try { await db.collection('feedPosts').doc(post.id).update({ likes: has ? FV.arrayRemove(me.uid) : FV.arrayUnion(me.uid) }); }
+        catch (e) { toast('Like failed: ' + (e.code || e.message)); }
       });
       ls.querySelectorAll('.fpcmt').forEach(b => b.onclick = async () => {
         const txt = prompt('Write a comment:');
         if (!txt || !txt.trim()) return;
-        await db.collection('feedPosts').doc(b.dataset.id).update({
-          comments: firebase.firestore.FieldValue.arrayUnion({ uid: me.uid, name: myName(), text: txt.trim(), at: Date.now() })
-        });
+        try {
+          await db.collection('feedPosts').doc(b.dataset.id).update({
+            comments: firebase.firestore.FieldValue.arrayUnion({ uid: me.uid, name: myName(), text: txt.trim().slice(0, 500), at: Date.now() })
+          });
+        } catch (e) { toast('Comment failed: ' + (e.code || e.message)); }
       });
       ls.querySelectorAll('.fpdel').forEach(b => b.onclick = async () => {
         if (!confirm('Delete post?')) return;
         await db.collection('feedPosts').doc(b.dataset.id).delete();
       });
     };
+
+    syncMyAudience();
 
     // Subscribe to own posts separately from audience posts. This prevents
     // older documents (or posts with a missing visibleTo field) disappearing
@@ -3597,51 +3622,56 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
 
     /* Render Messenger Notes + Active Now Bar */
     const activeSlot = document.getElementById('activebar_slot');
-    if (activeSlot && showLastSeenPref()) {
+    if (activeSlot) {
       const seenPeers = new Map();
+      let onlineCount = 0;
       allChats.forEach(c => {
-        if (c.isGroup || c.isBot) return;
+        if (c.isGroup || c.isBot || isRequestChat(c)) return;
         const oid = otherUid(c);
-        if (!oid || oid === me.uid || myBlocked().includes(oid)) return;
-        const pDoc = livePresenceMap[oid];
+        if (!oid || oid === me.uid || myBlocked().includes(oid) || seenPeers.has(oid)) return;
         const prof = userProfilesCache[oid];
-        if (prof?.privacy?.lastSeen === false) return;
-        if (isOnline(pDoc) && !seenPeers.has(oid)) {
-          seenPeers.set(oid, {
-            uid: oid, name: chatTitle(c),
-            mood: prof?.mood || '',
-            photo: profilePhotoOf(prof) || safeMedia(c.memberPhotos?.[oid]) || ''
-          });
-        }
+        const online = showLastSeenPref() && prof?.privacy?.lastSeen !== false && isOnline(livePresenceMap[oid]);
+        const note = noteText(friendNotes[oid]);
+        if (!online && !note) return;
+        if (online) onlineCount++;
+        seenPeers.set(oid, {
+          uid: oid, name: chatTitle(c), note, online,
+          photo: profilePhotoOf(prof) || safeMedia(c.memberPhotos?.[oid]) || ''
+        });
       });
-      const myBubbleNote = localStorage.getItem(myNoteBubbleKey()) || 'Share note...';
-      const onlineList = [...seenPeers.values()];
+      const myBubbleNote = noteText(myNote) || 'Share note...';
+      const peopleList = [...seenPeers.values()].sort((a, b) => (b.note ? 1 : 0) - (a.note ? 1 : 0));
       activeSlot.innerHTML = `
         <div class="activebar">
-          <div class="activebar-title"><span>🟢 Active Now (${onlineList.length})</span><span>Messenger Notes</span></div>
+          <div class="activebar-title"><span>🟢 Active Now (${onlineCount})</span><span>Messenger Notes</span></div>
           <div class="activelist">
             <div class="actitem" id="mynotebubble">
               <div class="notebubble">${esc(myBubbleNote)}</div>
               <div class="av">${avHtml(profilePhotoOf(profile), myName())}</div>
               <span class="nm">Your Note</span>
             </div>
-            ${onlineList.map(u => `
+            ${peopleList.map(u => `
               <div class="actitem peeract" data-uid="${esc(u.uid)}" data-nm="${esc(u.name)}">
-                ${u.mood ? `<div class="notebubble">${esc(u.mood)}</div>` : ''}
-                <div class="av">${avHtml(u.photo, u.name)}<span class="onlinedot"></span></div>
+                ${u.note ? `<div class="notebubble" title="${esc(u.note)}">${esc(u.note)}</div>` : ''}
+                <div class="av">${avHtml(u.photo, u.name)}${u.online ? '<span class="onlinedot"></span>' : ''}</div>
                 <span class="nm">${esc(u.name.split(' ')[0])}</span>
               </div>`).join('')}
           </div>
         </div>`;
-      document.getElementById('mynotebubble').onclick = () => {
-        const val = prompt('Set your 24h Messenger Note bubble (e.g. "🎧 Coding", "☕ Free now"):', localStorage.getItem(myNoteBubbleKey()) || '');
+      document.getElementById('mynotebubble').onclick = async () => {
+        const val = prompt('Set your 24h note (friends can see it). Leave empty to remove:', noteText(myNote));
         if (val === null) return;
-        if (val.trim()) localStorage.setItem(myNoteBubbleKey(), val.trim().slice(0, 30));
-        else localStorage.removeItem(myNoteBubbleKey());
-        renderBody();
+        const ref = db.collection('notes').doc(me.uid), text = val.trim().slice(0, 60);
+        try {
+          if (!text) await ref.delete();
+          else await ref.set({ uid: me.uid, text, createdAtMs: Date.now(), visibleTo: [me.uid, ...(await getFriendIds())] });
+          toast(text ? 'Note shared with friends' : 'Note removed');
+        } catch (e) { toast('Note failed: ' + (e.code || e.message)); }
       };
       activeSlot.querySelectorAll('.peeract').forEach(el => {
         el.onclick = async () => {
+          const shown = noteText(friendNotes[el.dataset.uid]);
+          if (shown) toast(`${el.dataset.nm}: ${shown}`);
           try { await openOneToOne({ uid: el.dataset.uid, name: el.dataset.nm, username: userProfilesCache[el.dataset.uid]?.username || '', photo: profilePhotoOf(userProfilesCache[el.dataset.uid]) }); }
           catch (e) {}
         };
@@ -3863,6 +3893,16 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       }, () => {});
     };
     addSub(() => { Object.values(presUnsubs).forEach(fn => { try { fn(); } catch (e) {} }); });
+
+    addSub(db.collection('notes').doc(me.uid).onSnapshot(d => {
+      myNote = d.exists ? d.data() : null; renderBody();
+    }, err => console.warn('My note load failed:', err.code || err.message)));
+    addSub(db.collection('notes').where('visibleTo', 'array-contains', me.uid).limit(200).onSnapshot(snap => {
+      friendNotes = {};
+      snap.docs.forEach(d => { if (d.id !== me.uid) friendNotes[d.id] = d.data(); });
+      renderBody();
+    }, err => toast('Notes could not load: ' + (err.code || err.message))));
+    syncMyAudience();
 
     addSub(subscribeWithIndexFallback(
       db.collection('chats').where('members', 'array-contains', me.uid).orderBy('updatedAt', 'desc').limit(150),
@@ -4966,6 +5006,12 @@ function chatView(cid, title, peerUid) {
         silentBtn.textContent = '🤫 Silent: OFF';
       }
     } catch (e) {
+      if (e?.code === 'permission-denied') {
+        const box = document.getElementById('tx');
+        if (box && payload.text && !box.value) box.value = payload.text;
+        toast('Message could not be sent.');
+        return;
+      }
       const ob = getOutbox();
       ob.push({ id: 'ob_' + Date.now(), chatId: cid, createdAtMs: Date.now(), payload: enrichedPayload, chatMetaSnapshot: { members: meta.members || [] } });
       saveOutbox(ob);
