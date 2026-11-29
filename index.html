@@ -1124,6 +1124,17 @@ function saveScheduled(list) { try { localStorage.setItem(schedKey(), JSON.strin
 
 const myName = () => (profile && profile.name) || me?.displayName || 'User';
 const myBlocked = () => Array.isArray(profile?.blocked) ? profile.blocked : [];
+/* Block kora lok er message amar app e lukano hoy (Firebase rules na thakleo). */
+const blockHides = (uid, ts) => myBlocked().includes(uid) && (ts || Date.now()) > (profile?.blockedAt?.[uid] || Infinity);
+const chatHiddenByBlock = c => !!c && !c.isGroup && !!c.lastSender && c.lastSender !== me.uid && blockHides(c.lastSender, tsMs(c.updatedAt));
+function stampBlocks() {
+  if (!me || !profile) return;
+  const at = { ...(profile.blockedAt || {}) }, change = {};
+  myBlocked().forEach(u => { if (!at[u]) { at[u] = Date.now(); change[u] = at[u]; } });
+  Object.keys(at).forEach(u => { if (!myBlocked().includes(u)) { delete at[u]; change[u] = firebase.firestore.FieldValue.delete(); } });
+  profile.blockedAt = at;
+  if (Object.keys(change).length) privRef().set({ blockedAt: change }, { merge: true }).catch(e => console.warn('Block time save failed:', e.code || e.message));
+}
 const myStarred = () => Array.isArray(profile?.starred) ? profile.starred : [];
 const showLastSeenPref = () => profile?.privacy?.lastSeen !== false;
 const sendReceiptsPref = () => profile?.privacy?.readReceipts !== false;
@@ -1907,6 +1918,7 @@ function watchChatNotifications() {
       const cid = ch.doc.id, c = ch.doc.data(), upd = tsMs(c.updatedAt);
       if (!upd || upd <= (lastAlertByChat[cid] || 0)) return;
       lastAlertByChat[cid] = upd;
+      if (chatHiddenByBlock(c)) return;
       if (c.lastSender && c.lastSender !== me.uid && !document.hidden) {
         db.collection('chats').doc(cid).set({ deliveredBy: { [me.uid]: Date.now() } }, { merge: true }).catch(() => {});
       }
@@ -2211,7 +2223,7 @@ function listenIncomingCalls() {
   }, () => {});
 
   function presentIncoming(id, d, docRef) {
-    if (myBlocked().includes(d.callerId)) { docRef.update({ status: 'declined' }).catch(() => {}); return; }
+    if (myBlocked().includes(d.callerId)) { docRef.update({ status: 'declined' }).catch(() => {}); return; } // block kora lok er call ring korbe na
     ringingCallId = id;
     triggerNotification(d.callerName || tr('appName'), d.isVideo ? tr('inVideoCall') : tr('inAudioCall'), true);
     showCallUI(d.callerName || 'User', d.isVideo ? tr('inVideoCall') : tr('inAudioCall'), !!d.isVideo, 'incoming');
@@ -2294,6 +2306,8 @@ async function route() {
       const pSnap = await privRef().get();
       const priv = pSnap.exists ? pSnap.data() : {};
       profile.blocked = [...new Set([...(priv.blocked || []), ...(profile.blocked || [])])];
+      profile.blockedAt = priv.blockedAt || {};
+      stampBlocks();
       profile.starred = [...(priv.starred || []), ...(profile.starred || []).filter(o => !(priv.starred || []).some(x => x.id === o.id))];
       if (!profile.lang) profile.lang = currentLang();
       if (profile.customTheme) {
@@ -2919,7 +2933,7 @@ function profileView() {
       btn.onclick = async () => {
         const uid = btn.dataset.u;
         await privRef().set({ blocked: firebase.firestore.FieldValue.arrayRemove(uid) }, { merge: true });
-        profile.blocked = myBlocked().filter(x => x !== uid); renderBlockList();
+        profile.blocked = myBlocked().filter(x => x !== uid); stampBlocks(); renderBlockList();
       };
     });
   }
@@ -3054,7 +3068,7 @@ async function showPublicProfile(uid, fallbackName = 'User', overrideData = null
       modal.querySelector('#pubblk').onclick = async () => {
         const FV = firebase.firestore.FieldValue;
         await privRef().set({ blocked: isBlocked ? FV.arrayRemove(uid) : FV.arrayUnion(uid) }, { merge: true });
-        profile.blocked = isBlocked ? myBlocked().filter(x => x !== uid) : [...new Set([...myBlocked(), uid])];
+        profile.blocked = isBlocked ? myBlocked().filter(x => x !== uid) : [...new Set([...myBlocked(), uid])]; stampBlocks();
         toast(isBlocked ? 'User unblocked' : 'User blocked');
         modal.remove();
       };
@@ -3750,7 +3764,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
 
     const reqList = visibleChats.filter(c => !c.isBot && !c.archivedBy?.[me.uid] && isRequestChat(c));
     const outboxCnt = getOutbox().length, schedCnt = getScheduled().length;
-    const totalUnread = visibleChats.filter(c => !isRequestChat(c)).reduce((n, c) => n + ((!c.archivedBy?.[me.uid] && !c.mutedBy?.[me.uid]) ? (c.unread?.[me.uid] || 0) : 0), 0);
+    const totalUnread = visibleChats.filter(c => !isRequestChat(c)).reduce((n, c) => n + ((!c.archivedBy?.[me.uid] && !c.mutedBy?.[me.uid]) ? (chatHiddenByBlock(c) ? 0 : (c.unread?.[me.uid] || 0)) : 0), 0);
     document.title = totalUnread ? `(${totalUnread}) Amar Chat` : 'Amar Chat';
     const tcb = document.getElementById('t_chats');
     if (tcb) tcb.textContent = tr('chatsTab') + (totalUnread ? ` (${totalUnread > 99 ? '99+' : totalUnread})` : '');
@@ -3772,7 +3786,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
 
     const q = searchTerm.trim().toLowerCase();
     const vaultIds = getVaultChatIds();
-    const preview = c => { const cl = tsMs(c.clearedAt?.[me.uid]); return (cl && tsMs(c.updatedAt) <= cl) ? '' : (c.lastMessage || ''); };
+    const preview = c => { const cl = tsMs(c.clearedAt?.[me.uid]); return ((cl && tsMs(c.updatedAt) <= cl) || chatHiddenByBlock(c)) ? '' : (c.lastMessage || ''); };
 
     const filtered = visibleChats.filter(c => {
       const inVault = vaultIds.includes(c.id);
@@ -3806,7 +3820,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
     ls.innerHTML = filtered.map(c => {
       const t = chatTitle(c), oid = otherUid(c), isBot = !!c.isBot;
       const photo = isBot ? '' : (c.isGroup ? (c.groupIcon || '') : (profilePhotoOf(userProfilesCache[oid]) || safeMedia(c.memberPhotos?.[oid]) || ''));
-      const isMuted = !!c.mutedBy?.[me.uid], draftTxt = getDraft(c.id).trim(), un = c.unread?.[me.uid] || 0;
+      const isMuted = !!c.mutedBy?.[me.uid], draftTxt = getDraft(c.id).trim(), un = chatHiddenByBlock(c) ? 0 : (c.unread?.[me.uid] || 0);
       const typers = Object.entries(c.typing || {}).filter(([u, v]) => u !== me.uid && isTyping(v));
       const lastTs = tsMs(c.updatedAt) || c.updatedAtMs || 0;
       const mineLast = !isBot && c.lastSender === me.uid && preview(c) ? `<span class="youlbl">You: </span>` : '';
@@ -3840,7 +3854,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
         const oid = btn.dataset.oid;
         if (oid) {
           await privRef().set({ blocked: firebase.firestore.FieldValue.arrayUnion(oid) }, { merge: true });
-          profile.blocked = [...new Set([...myBlocked(), oid])];
+          profile.blocked = [...new Set([...myBlocked(), oid])]; stampBlocks();
         }
         await db.collection('chats').doc(btn.dataset.cid).set({ archivedBy: { [me.uid]: true } }, { merge: true });
         toast('Blocked & moved'); home('chats', false, true);
@@ -4609,8 +4623,8 @@ function chatView(cid, title, peerUid) {
       else document.getElementById('blk').onclick = async () => {
         const currently = myBlocked().includes(peerUid), FV = firebase.firestore.FieldValue;
         await privRef().set({ blocked: currently ? FV.arrayRemove(peerUid) : FV.arrayUnion(peerUid) }, { merge: true });
-        profile.blocked = currently ? myBlocked().filter(x => x !== peerUid) : [...new Set([...myBlocked(), peerUid])];
-        renderBottom(); renderHeader();
+        profile.blocked = currently ? myBlocked().filter(x => x !== peerUid) : [...new Set([...myBlocked(), peerUid])]; stampBlocks();
+        renderBottom(); renderHeader(); renderMsgs();
       };
       document.getElementById('exp').onclick = () => {
         const lines = msgs.filter(m => !m.deleted).map(m => `[${new Date(tsMs(m.createdAt) || m.createdAtMs || Date.now()).toLocaleString()}] ${m.senderName}: ${m.text || (m.file ? `[File: ${m.file.name}]` : m.image ? '[Photo]' : m.audio ? '[Voice]' : '')}`);
@@ -4683,6 +4697,7 @@ function chatView(cid, title, peerUid) {
     let lastDay = '';
     for (const m of combined) {
       if ((m.hiddenFor || []).includes(me.uid)) continue;
+      if (!meta.isGroup && !isBotChat && m.senderId !== me.uid && blockHides(m.senderId, tsMs(m.createdAt) || m.createdAtMs)) continue;
       if (m.expiresAt && m.expiresAt < Date.now()) {
         if (!isBotChat && cref && m.id && !m.pendingOffline && (m.senderId === me.uid || (meta.members || []).includes(me.uid))) {
           cref.collection('messages').doc(m.id).delete().catch(() => {});
@@ -5066,7 +5081,7 @@ function chatView(cid, title, peerUid) {
       slot.innerHTML = `<div class="blockedbar">You blocked this user. <button class="btn sm sec" id="unblk" style="margin-left:8px;padding:6px 12px">${esc(tr('unblkBtn'))}</button></div>`;
       document.getElementById('unblk').onclick = async () => {
         await privRef().set({ blocked: firebase.firestore.FieldValue.arrayRemove(peerUid) }, { merge: true });
-        profile.blocked = myBlocked().filter(x => x !== peerUid); renderBottom(); renderHeader();
+        profile.blocked = myBlocked().filter(x => x !== peerUid); stampBlocks(); renderBottom(); renderHeader(); renderMsgs();
       };
       return;
     }
@@ -5221,7 +5236,7 @@ function chatView(cid, title, peerUid) {
           .sort((a, b) => (tsMs(a.createdAt) || a.createdAtMs || 0) - (tsMs(b.createdAt) || b.createdAtMs || 0));
         renderMsgs();
         if (sendReceiptsPref() && !document.hidden) {
-          const unseen = msgs.filter(m => m.senderId !== me.uid && !(m.seenBy || []).includes(me.uid));
+          const unseen = msgs.filter(m => m.senderId !== me.uid && !(!meta.isGroup && blockHides(m.senderId, tsMs(m.createdAt) || m.createdAtMs)) && !(m.seenBy || []).includes(me.uid));
           if (unseen.length) {
             const batch = db.batch(), FV = firebase.firestore.FieldValue;
             unseen.slice(-25).forEach(m => batch.update(cref.collection('messages').doc(m.id), { deliveredTo: FV.arrayUnion(me.uid), seenBy: FV.arrayUnion(me.uid) }));
