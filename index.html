@@ -7,7 +7,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="application-name" content="Amar Chat">
-<meta name="monetag" content="ad4094b48be19af6bff6ed030670092d">
 <title>Amar Chat Ultra — All-in-One Social Messenger</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -717,7 +716,6 @@ input[type=text],input[type=email],input[type=password],input[type=datetime-loca
   .moremenu #vobtn.active .menu-state{background:var(--g);box-shadow:0 0 0 3px color-mix(in srgb,var(--g) 18%,transparent)}
   .bar{position:relative}
   .bar .plusbtn{font-size:23px;font-weight:500;min-width:38px}
-  .msgs .b[data-id]{touch-action:pan-y}
   .b.swipe-replied{outline:2px solid var(--g);outline-offset:2px}
   @media(max-width:600px){.theme-colors{grid-template-columns:repeat(2,minmax(0,1fr))}.bar{gap:5px;padding:7px}.bar textarea{min-width:0}.bar button.ph{min-width:34px;padding:7px}.bar .plusbtn{min-width:34px}}
 
@@ -3514,1447 +3512,1745 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
 
     syncMyAudience();
 
-    // Subscribe to own posts separately from audience posts so rule evaluation
-    // never drops posts when visibleTo is missing or stale.
-    let ownPosts = [], sharedPosts = [];
-    const mergeAndRenderFeed = () => {
+    // Subscribe to own posts separately from audience posts. This prevents
+    // older documents (or posts with a missing visibleTo field) disappearing
+    // from the author's feed. Merge both streams by document ID.
+    const feedBuckets = { own: [], audience: [] };
+    const mergeFeedBuckets = () => {
       const byId = new Map();
-      [...ownPosts, ...sharedPosts].forEach(p => byId.set(p.id, p));
-      feedPosts = [...byId.values()]
-        .filter(p => !myBlocked().includes(p.uid))
-        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      [...feedBuckets.own, ...feedBuckets.audience].forEach(p => byId.set(p.id, p));
+      feedPosts = [...byId.values()].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)).slice(0, 100);
       renderFeed();
     };
-
-    addSub(db.collection('feedPosts').where('uid', '==', me.uid).limit(40).onSnapshot(snap => {
-      ownPosts = snap.docs.map(d => ({ id: d.id, ...d.data(), createdAtMs: d.data().createdAtMs || tsMs(d.data().createdAt) }));
-      mergeAndRenderFeed();
-    }, err => {
-      console.error('Own feed snapshot failed:', err);
-      toast('Could not load your posts: ' + (err.code || err.message));
-      mergeAndRenderFeed();
-    }));
-
-    addSub(db.collection('feedPosts').where('visibleTo', 'array-contains', me.uid).limit(40).onSnapshot(snap => {
-      sharedPosts = snap.docs.map(d => ({ id: d.id, ...d.data(), createdAtMs: d.data().createdAtMs || tsMs(d.data().createdAt) }));
-      mergeAndRenderFeed();
-    }, err => {
-      console.error('Shared feed snapshot failed:', err);
-      toast('Could not load friends feed: ' + (err.code || err.message));
-      mergeAndRenderFeed();
-    }));
+    // Feed queries intentionally avoid orderBy(). Sorting is done in mergeFeedBuckets(),
+    // so Firestore does not require a composite index for these two listeners.
+    addSub(db.collection('feedPosts')
+      .where('uid', '==', me.uid)
+      .limit(100)
+      .onSnapshot(snap => {
+        feedBuckets.own = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        mergeFeedBuckets();
+      }, err => {
+        console.error('Own feed listener failed:', err);
+        toast('Your posts could not load: ' + (err.code || err.message || 'Check Firestore Rules.'));
+      }));
+    addSub(db.collection('feedPosts')
+      .where('visibleTo', 'array-contains', me.uid)
+      .limit(100)
+      .onSnapshot(snap => {
+        feedBuckets.audience = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        mergeFeedBuckets();
+      }, err => {
+        console.error('Friends feed listener failed:', err);
+        toast('Friends feed could not load: ' + (err.code || err.message || 'Check Firestore Rules.'));
+      }));
     return;
   }
 
-  /* Stories Tab */
-  if (activeTab === 'status') {
-    const topslot = document.getElementById('topslot'), ls = document.getElementById('ls');
-    topslot.innerHTML = `<div class="archbar" id="newstbar"><span>${esc(tr('newStatusBar'))}</span><span>➤</span></div>`;
-    document.getElementById('newstbar').onclick = openStatusModal;
-    const renderStatuses = () => {
-      const now = Date.now(), blk = myBlocked();
-      const active = statusDocs.filter(s => (s.expiresAt || 0) > now && !blk.includes(s.uid) && (s.uid === me.uid || s.privacy === 'all' || (Array.isArray(s.allowedUids) && s.allowedUids.includes(me.uid))));
-      if (!active.length) { ls.innerHTML = `<div class="empty">${esc(tr('noStatus'))}</div>`; return; }
-      ls.innerHTML = active.map(s => {
-        const viewers = Array.isArray(s.viewedBy) ? s.viewedBy : [], isMine = s.uid === me.uid;
-        const avPh = (isMine ? profilePhotoOf(profile) : '') || profilePhotoOf(userProfilesCache[s.uid]) || safeMedia(s.photo);
-        return `<div class="row strow" data-id="${esc(s.id)}">
-          <div class="av igring">${avHtml(avPh, s.userName)}</div>
-          <div class="mid"><div class="t">${esc(s.userName || 'User')} ${s.privacy === 'close' ? '<span class="aibadge">💚 CLOSE</span>' : ''}</div><div class="s">${esc(s.text || '')}</div><div class="hint" style="margin:2px 0 0;font-size:11px">${isMine ? `👁 ${viewers.length} ${esc(tr('seenBy'))}` : `${fmtListTime(s.createdAt)} • Tap to view`}</div></div>
-          ${isMine ? `<button class="btn sm danger stdel" data-id="${esc(s.id)}" style="padding:5px 9px;font-size:11px">🗑</button>` : ''}
+  const renderBody = () => {
+    const ls = document.getElementById('ls'), topslot = document.getElementById('topslot');
+    if (!ls || !topslot) return;
+
+    if (activeTab === 'status') {
+      topslot.innerHTML = `<div class="archbar" id="newstbar"><span>${esc(tr('newStatusBar'))}</span><span>24h</span></div>`;
+      document.getElementById('newstbar').onclick = openStatusModal;
+      const now = Date.now();
+      const valid = statusDocs.filter(s => (s.expiresAt || 0) > now && (s.uid === me.uid || (!myBlocked().includes(s.uid) && Array.isArray(s.allowedUids) && s.allowedUids.includes(me.uid))));
+
+      const stripHtml = `
+        <div class="storystrip">
+          <div class="storycard create" id="st_create_card">
+            <div style="font-size:24px;font-weight:700;color:var(--g)">+</div>
+            <div style="font-size:11.5px;font-weight:700;margin-top:4px">Add Story</div>
+          </div>
+          ${valid.map(s => {
+            const img = safeMedia(s.storyImage || '');
+            return `<div class="storycard stcard_item" data-id="${esc(s.id)}" style="${img ? '' : `background:${esc(s.bgGradient || STORY_GRADIENTS[0])}`}">
+              ${img ? `<img class="bgimg" src="${esc(img)}" alt="">` : ''}
+              <div class="stnm">${esc(s.userName || 'User')}</div>
+              <div class="stprev">${esc(s.text || '📷 Story')}</div>
+            </div>`;
+          }).join('')}
         </div>`;
-      }).join('');
-      ls.querySelectorAll('.strow').forEach(r => { r.onclick = () => { const st = active.find(x => x.id === r.dataset.id); if (st) openStoryViewer(st); }; });
-      ls.querySelectorAll('.stdel').forEach(b => { b.onclick = async e => { e.stopPropagation(); await db.collection('statuses').doc(b.dataset.id).delete(); }; });
-    };
-    addSub(db.collection('statuses').where('expiresAt', '>', Date.now()).limit(100).onSnapshot(snap => {
-      statusDocs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      renderStatuses();
-    }, () => { ls.innerHTML = `<div class="empty">${esc(tr('noStatus'))}</div>`; }));
-    return;
-  }
 
-  /* Calls Tab */
-  if (activeTab === 'calls') {
-    document.getElementById('topslot').innerHTML = '';
-    const ls = document.getElementById('ls');
-    const renderCalls = () => {
+      if (!valid.length) ls.innerHTML = `${stripHtml}<div class="empty">${esc(tr('noStatus'))}</div>`;
+      else {
+        ls.innerHTML = stripHtml + valid.map(s => {
+          const viewers = Array.isArray(s.viewedBy) ? s.viewedBy : [];
+          const stPhoto = (s.uid === me.uid ? profilePhotoOf(profile) : '') || profilePhotoOf(userProfilesCache[s.uid]) || profilePhotoOf(s) || '';
+          return `<div class="row strow" data-id="${esc(s.id)}">
+            <div class="av igring">${avHtml(stPhoto, s.userName)}</div>
+            <div class="mid"><div class="t">${esc(s.userName || 'User')} ${s.storyImage ? '<span class="aibadge">PHOTO</span>' : ''} ${s.privacy === 'close' ? '<span class="aibadge" style="background:#dcfce7;color:#166534">CLOSE FRIENDS</span>' : ''}</div><div class="s">${esc(s.text || '')}</div></div>
+            ${s.uid === me.uid ? `<span class="hint" style="margin:0">👁 ${viewers.length}</span>` : ''}
+          </div>`;
+        }).join('');
+      }
+      const cc = document.getElementById('st_create_card'); if (cc) cc.onclick = openStatusModal;
+      ls.querySelectorAll('.strow, .stcard_item').forEach(r => { const st = valid.find(x => x.id === r.dataset.id); if (st) r.onclick = () => openStoryViewer(st); });
+      return;
+    }
+
+    if (activeTab === 'calls') {
+      topslot.innerHTML = '';
       if (!callLogs.length) { ls.innerHTML = `<div class="empty">${esc(tr('noCalls'))}</div>`; return; }
       ls.innerHTML = callLogs.map(c => {
-        const icon = c.isVideo ? '📹' : '📞', dir = c.direction === 'outgoing' ? '↗ Outgoing' : '↙ Incoming';
-        const out = c.outcome === 'missed' ? '<span style="color:#ef4444;font-weight:700">Missed</span>' : c.outcome === 'declined' ? '<span style="color:#f59e0b;font-weight:700">Declined</span>' : 'Connected';
-        return `<div class="row callrow" data-uid="${esc(c.peerUid || '')}" data-name="${esc(c.peerName || 'User')}" data-vid="${c.isVideo ? '1' : '0'}">
-          <div class="av">${esc((c.peerName || '?')[0]?.toUpperCase() || '?')}</div>
-          <div class="mid"><div class="t">${icon} ${esc(c.peerName || 'User')}</div><div class="s">${dir} • ${out} • ${fmtListTime(tsMs(c.createdAt))}</div></div>
-          <button class="btn sm" style="padding:6px 10px;font-size:12px">Call</button>
+        const dt = c.createdAt?.toDate?.();
+        const tm = dt ? `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}` : '';
+        const isMissed = c.outcome === 'missed' || c.outcome === 'failed';
+        const callPhoto = profilePhotoOf(userProfilesCache[c.peerUid]) || '';
+        return `<div class="row callrow" data-uid="${esc(c.peerUid)}" data-name="${esc(c.peerName)}" data-vid="${c.isVideo ? '1' : '0'}">
+          <div class="av">${avHtml(callPhoto, c.peerName)}</div>
+          <div class="mid">
+            <div class="t" style="color:${isMissed ? '#ef4444' : 'inherit'}">${esc(c.peerName || 'User')}</div>
+            <div class="s" style="color:${isMissed ? '#ef4444' : 'var(--sub)'}">${c.direction === 'incoming' ? '↙' : '↗'} ${c.isVideo ? '📹 Video' : '📞 Audio'} • ${esc(c.outcome || '')} ${tm ? '• ' + tm : ''}</div>
+          </div>
+          <span class="hint" style="margin:0">Call</span>
         </div>`;
       }).join('');
-      ls.querySelectorAll('.callrow').forEach(r => { r.onclick = () => { if (r.dataset.uid) startCall(r.dataset.uid, r.dataset.name, r.dataset.vid === '1'); }; });
-    };
-    addSub(db.collection('users').doc(me.uid).collection('callLogs').orderBy('createdAt', 'desc').limit(50).onSnapshot(snap => {
-      callLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      renderCalls();
-    }, () => { ls.innerHTML = `<div class="empty">${esc(tr('noCalls'))}</div>`; }));
-    return;
-  }
-
-  /* Chats Tab + Folder Strip + Vault + Messenger Notes + Active Now */
-  const topslot = document.getElementById('topslot'), ls = document.getElementById('ls');
-  const queueLen = getOutbox().length + getScheduled().length;
-  const customFolders = getCustomFolders();
-
-  topslot.innerHTML = `
-    <div class="folderstrip" id="folderstrip">
-      <button class="fchip ${activeFolder === 'all' ? 'on' : ''}" data-f="all">All Chats</button>
-      <button class="fchip ${activeFolder === 'unread' ? 'on' : ''}" data-f="unread">Unread</button>
-      <button class="fchip ${activeFolder === 'groups' ? 'on' : ''}" data-f="groups">Groups</button>
-      ${customFolders.map(fn => `<button class="fchip ${activeFolder === 'cf:' + fn ? 'on' : ''}" data-f="cf:${esc(fn)}">📁 ${esc(fn)}</button>`).join('')}
-      <button class="fchip" id="addfolderbtn" title="New Folder">+ Folder</button>
-      <button class="fchip vault ${activeFolder === 'vault' ? 'on' : ''}" id="vaultchip">🔒 Vault</button>
-    </div>
-    <div id="activeslot"></div>
-    <div class="searchbox">
-      <input type="text" id="chatsearch" value="${esc(searchTerm)}" placeholder="${esc(tr('searchChats'))}">
-      <button class="btn sm sec" id="qmgrbtn" style="padding:7px 10px;font-size:11.5px;display:${queueLen ? 'inline-block' : 'none'}">⏳ ${queueLen}</button>
-    </div>
-    <div id="subbarslot"></div>`;
-
-  document.getElementById('addfolderbtn').onclick = () => {
-    const fn = prompt('New folder name (e.g. Friends, Work, Family):');
-    if (!fn || !fn.trim()) return;
-    const clean = fn.trim().slice(0, 18);
-    const cur = getCustomFolders();
-    if (!cur.includes(clean)) { cur.push(clean); saveCustomFolders(cur); }
-    activeFolder = 'cf:' + clean;
-    home('chats', false, false);
-  };
-
-  document.getElementById('vaultchip').onclick = () => {
-    const vPin = localStorage.getItem(vaultPinKey()) || '';
-    if (!vPin) {
-      const np = prompt('Set a 4-6 digit PIN for your Locked Chat Vault:');
-      if (!np || !/^\d{4,6}$/.test(np.trim())) return toast('Enter 4-6 digits');
-      localStorage.setItem(vaultPinKey(), np.trim());
-      vaultUnlocked = true;
-      activeFolder = 'vault';
-      toast('🔒 Vault PIN set!');
-      home('chats', false, false);
+      ls.querySelectorAll('.callrow').forEach(r => { r.onclick = () => startCall(r.dataset.uid, r.dataset.name, r.dataset.vid === '1'); });
       return;
     }
-    if (activeFolder === 'vault' && vaultUnlocked) {
-      vaultUnlocked = false;
-      activeFolder = 'all';
-      home('chats', false, false);
-      return;
-    }
-    const entered = prompt('Enter Vault PIN:');
-    if (entered === vPin) {
-      vaultUnlocked = true;
-      activeFolder = 'vault';
-      home('chats', false, false);
-    } else toast('Wrong Vault PIN');
-  };
 
-  document.querySelectorAll('#folderstrip .fchip[data-f]').forEach(btn => {
-    btn.onclick = () => {
-      activeFolder = btn.dataset.f;
-      home('chats', false, false);
-    };
-  });
-
-  const qmgr = document.getElementById('qmgrbtn');
-  if (qmgr) qmgr.onclick = () => openQueueManagerModal(() => home('chats', showArchived, showRequests));
-  document.getElementById('chatsearch').oninput = e => { searchTerm = e.target.value.trim().toLowerCase(); renderChats(); };
-
-  const renderActiveNow = () => {
-    const slot = document.getElementById('activeslot');
-    if (!slot) return;
-    const peers = [];
-    const seen = new Set();
-    allChats.forEach(c => {
-      if (c.isGroup || c.isBot) return;
-      const oid = otherUid(c);
-      if (oid && !seen.has(oid) && !myBlocked().includes(oid)) {
-        seen.add(oid);
-        const pObj = livePresenceMap[oid];
-        const nObj = friendNotes[oid];
-        const avPh = profilePhotoOf(userProfilesCache[oid]) || safeMedia(c.memberPhotos?.[oid]);
-        peers.push({ uid: oid, name: chatTitle(c), photo: avPh, online: isOnline(pObj), note: noteText(nObj) });
-      }
-    });
-    const myNoteText = noteText(myNote);
-    const myNoteBubble = myNoteText ? `<div class="notebubble" title="${esc(myNoteText)}">${esc(myNoteText)}</div>` : '';
-    const peerHtml = peers.map(p => {
-      const nb = p.note ? `<div class="notebubble" title="${esc(p.note)}">${esc(p.note)}</div>` : '';
-      return `<div class="actitem actpeer" data-uid="${esc(p.uid)}" data-name="${esc(p.name)}" title="${esc(p.name)}">
-        ${nb}
-        <div class="av ${p.online ? 'ring' : ''}">${avHtml(p.photo, p.name)}</div>
-        <span class="nm">${esc(p.name.split(' ')[0])}</span>
-      </div>`;
-    }).join('');
-    slot.innerHTML = `<div class="activebar">
-      <div class="activebar-title"><span>💬 Notes & Active Friends (${peers.filter(x => x.online).length} online)</span><span style="font-size:10px;opacity:.75">Tap your bubble to post Note</span></div>
-      <div class="activelist">
-        <div class="actitem" id="mynoteitem" title="Set your 24h Note">
-          ${myNoteBubble}
-          <div class="av ${isOnline(livePresenceMap[me.uid]) ? 'ring' : ''}">${avHtml(profilePhotoOf(profile), myName())}</div>
-          <span class="nm">Your Note</span>
-        </div>
-        ${peerHtml}
-      </div>
-    </div>`;
-    document.getElementById('mynoteitem').onclick = () => {
-      const cur = noteText(myNote);
-      const txt = prompt('Post a 24h Note (max 60 chars, empty to clear):', cur);
-      if (txt === null) return;
-      const clean = txt.trim().slice(0, 60);
-      if (!clean) {
-        db.collection('notes').doc(me.uid).delete().catch(() => {});
-        myNote = null; renderActiveNow(); return;
-      }
-      const nDoc = { uid: me.uid, userName: myName(), text: clean, createdAtMs: Date.now() };
-      myNote = nDoc; renderActiveNow();
-      getFriendIds().then(fids => db.collection('notes').doc(me.uid).set({ ...nDoc, visibleTo: [me.uid, ...fids] }, { merge: true })).catch(() => {});
-    };
-    slot.querySelectorAll('.actpeer').forEach(el => {
-      el.onclick = () => openOneToOne({ uid: el.dataset.uid, name: el.dataset.name });
-    });
-  };
-
-  function renderChats() {
-    const vaultIds = getVaultChatIds();
-    const allWithBot = [aiSyntheticChat, ...allChats];
-    const reqCount = allChats.filter(c => !c.archivedBy?.[me.uid] && !vaultIds.includes(c.id) && isRequestChat(c)).length;
-    const archCount = allChats.filter(c => c.archivedBy?.[me.uid] && !vaultIds.includes(c.id)).length;
-
-    const subbar = document.getElementById('subbarslot');
-    if (subbar) {
-      if (showRequests) {
-        subbar.innerHTML = `<div class="archbar" id="backfromreq"><span>${esc(tr('backAllChats'))}</span><span>📩 Requests (${reqCount})</span></div>`;
-        document.getElementById('backfromreq').onclick = () => home('chats', false, false);
-      } else if (showArchived) {
-        subbar.innerHTML = `<div class="archbar" id="backfromarch"><span>${esc(tr('backAllChats'))}</span><span>${archCount}</span></div>`;
-        document.getElementById('backfromarch').onclick = () => home('chats', false, false);
-      } else {
-        subbar.innerHTML = `${reqCount > 0 ? `<div class="archbar" id="openreq" style="background:var(--chip);color:var(--chipt)"><span>📩 Message Requests (${reqCount})</span><span>›</span></div>` : ''}${archCount > 0 ? `<div class="archbar" id="openarch"><span>${esc(tr('archChats'))} (${archCount})</span><span>›</span></div>` : ''}`;
-        const orq = document.getElementById('openreq'); if (orq) orq.onclick = () => home('chats', false, true);
-        const oac = document.getElementById('openarch'); if (oac) oac.onclick = () => home('chats', true, false);
-      }
+    if (!document.getElementById('srch')) {
+      topslot.innerHTML = `
+        <div id="activebar_slot"></div>
+        <div id="folderstrip_slot"></div>
+        <div class="searchbox"><input type="text" id="srch" placeholder="${esc(tr('searchChats'))}"></div>
+        <div id="archslot"></div>`;
+      document.getElementById('srch').addEventListener('input', e => { searchTerm = e.target.value; renderBody(); });
     }
 
-    let list = allWithBot.filter(c => {
-      const inVault = vaultIds.includes(c.id);
-      if (activeFolder === 'vault') return inVault;
-      if (inVault) return false;
-      if (c.isBot) return !showArchived && !showRequests && activeFolder !== 'groups';
-      if (showRequests) return isRequestChat(c);
-      if (showArchived) return !!c.archivedBy?.[me.uid];
-      if (c.archivedBy?.[me.uid] || isRequestChat(c)) return false;
-      if (activeFolder === 'unread') return (c.unread?.[me.uid] || 0) > 0;
-      if (activeFolder === 'groups') return !!c.isGroup;
-      if (activeFolder.startsWith('cf:')) {
-        const fn = activeFolder.slice(3);
-        return getFolderChatIds(fn).includes(c.id);
-      }
+    /* Render Messenger Notes + Active Now Bar */
+    const activeSlot = document.getElementById('activebar_slot');
+    if (activeSlot) {
+      const seenPeers = new Map();
+      let onlineCount = 0;
+      allChats.forEach(c => {
+        if (c.isGroup || c.isBot || isRequestChat(c)) return;
+        const oid = otherUid(c);
+        if (!oid || oid === me.uid || myBlocked().includes(oid) || seenPeers.has(oid)) return;
+        const prof = userProfilesCache[oid];
+        const online = showLastSeenPref() && prof?.privacy?.lastSeen !== false && isOnline(livePresenceMap[oid]);
+        const note = noteText(friendNotes[oid]);
+        if (!online && !note) return;
+        if (online) onlineCount++;
+        seenPeers.set(oid, {
+          uid: oid, name: chatTitle(c), note, online,
+          photo: profilePhotoOf(prof) || safeMedia(c.memberPhotos?.[oid]) || ''
+        });
+      });
+      const myBubbleNote = noteText(myNote) || 'Share note...';
+      const peopleList = [...seenPeers.values()].sort((a, b) => (b.note ? 1 : 0) - (a.note ? 1 : 0));
+      activeSlot.innerHTML = `
+        <div class="activebar">
+          <div class="activebar-title"><span>🟢 Active Now (${onlineCount})</span><span>Messenger Notes</span></div>
+          <div class="activelist">
+            <div class="actitem" id="mynotebubble">
+              <div class="notebubble">${esc(myBubbleNote)}</div>
+              <div class="av">${avHtml(profilePhotoOf(profile), myName())}</div>
+              <span class="nm">Your Note</span>
+            </div>
+            ${peopleList.map(u => `
+              <div class="actitem peeract" data-uid="${esc(u.uid)}" data-nm="${esc(u.name)}">
+                ${u.note ? `<div class="notebubble" title="${esc(u.note)}">${esc(u.note)}</div>` : ''}
+                <div class="av">${avHtml(u.photo, u.name)}${u.online ? '<span class="onlinedot"></span>' : ''}</div>
+                <span class="nm">${esc(u.name.split(' ')[0])}</span>
+              </div>`).join('')}
+          </div>
+        </div>`;
+      document.getElementById('mynotebubble').onclick = async () => {
+        const val = prompt('Set your 24h note (friends can see it). Leave empty to remove:', noteText(myNote));
+        if (val === null) return;
+        const ref = db.collection('notes').doc(me.uid), text = val.trim().slice(0, 60);
+        try {
+          if (!text) await ref.delete();
+          else await ref.set({ uid: me.uid, text, createdAtMs: Date.now(), visibleTo: [me.uid, ...(await getFriendIds())] });
+          toast(text ? 'Note shared with friends' : 'Note removed');
+        } catch (e) { toast('Note failed: ' + (e.code || e.message)); }
+      };
+      activeSlot.querySelectorAll('.peeract').forEach(el => {
+        el.onclick = async () => {
+          const shown = noteText(friendNotes[el.dataset.uid]);
+          if (shown) toast(`${el.dataset.nm}: ${shown}`);
+          try { await openOneToOne({ uid: el.dataset.uid, name: el.dataset.nm, username: userProfilesCache[el.dataset.uid]?.username || '', photo: profilePhotoOf(userProfilesCache[el.dataset.uid]) }); }
+          catch (e) {}
+        };
+      });
+    } else if (activeSlot) {
+      activeSlot.innerHTML = '';
+    }
+
+    /* Render Telegram Folder Tabs + Secret Vault */
+    const fSlot = document.getElementById('folderstrip_slot');
+    if (fSlot) {
+      const customF = getCustomFolders();
+      const baseTabs = [
+        { id: 'all', label: 'All' },
+        { id: 'friends', label: 'Friends' },
+        { id: 'groups', label: 'Groups' },
+        { id: 'ai', label: 'AI' },
+        { id: 'unread', label: 'Unread' },
+        ...customF.map(f => ({ id: 'cf_' + f, label: '📁 ' + f })),
+        { id: 'vault', label: vaultUnlocked ? '🔓 Vault' : '🔒 Vault', isVault: true }
+      ];
+      fSlot.innerHTML = `<div class="folderstrip">${baseTabs.map(t =>
+        `<button type="button" class="fchip ${activeFolder === t.id ? 'on' : ''} ${t.isVault ? 'vault' : ''}" data-fid="${esc(t.id)}">${esc(t.label)}</button>`
+      ).join('')}<button type="button" class="fchip" id="addfolderbtn">+ Folder</button></div>`;
+
+      fSlot.querySelectorAll('.fchip[data-fid]').forEach(btn => {
+        btn.onclick = () => {
+          const fid = btn.dataset.fid;
+          if (fid === 'vault' && !vaultUnlocked) {
+            const vpin = localStorage.getItem(vaultPinKey()) || '';
+            if (!vpin) {
+              const setP = prompt('Set a 4-6 digit PIN for Secret Chat Vault:');
+              if (!setP || !/^\d{4,6}$/.test(setP)) return toast('4-6 digit PIN required');
+              localStorage.setItem(vaultPinKey(), setP);
+              vaultUnlocked = true; activeFolder = 'vault'; toast('🔓 Vault unlocked');
+            } else {
+              const ent = prompt('Enter Vault PIN:');
+              if (ent !== vpin) return toast('❌ Wrong Vault PIN');
+              vaultUnlocked = true; activeFolder = 'vault'; toast('🔓 Vault unlocked');
+            }
+          } else {
+            activeFolder = fid;
+          }
+          renderBody();
+        };
+      });
+      const addFBtn = document.getElementById('addfolderbtn');
+      if (addFBtn) addFBtn.onclick = () => {
+        const name = prompt('New folder name (e.g. Work, Family, Study):');
+        if (!name || !name.trim()) return;
+        const clean = name.trim().slice(0, 18);
+        saveCustomFolders([...new Set([...getCustomFolders(), clean])]);
+        activeFolder = 'cf_' + clean;
+        renderBody();
+      };
+    }
+
+    const visibleChats = [aiSyntheticChat, ...allChats].filter(c => {
+      if (c.isBot) return true;
+      const delTs = tsMs(c.deletedAt?.[me.uid]);
+      const updTs = tsMs(c.updatedAt) || c.updatedAtMs || 0;
+      if (delTs && updTs <= delTs) return false;
       return true;
     });
 
-    if (searchTerm) list = list.filter(c => chatTitle(c).toLowerCase().includes(searchTerm) || String(c.lastMessage || '').toLowerCase().includes(searchTerm));
-    list.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+    const reqList = visibleChats.filter(c => !c.isBot && !c.archivedBy?.[me.uid] && isRequestChat(c));
+    const outboxCnt = getOutbox().length, schedCnt = getScheduled().length;
+    const totalUnread = visibleChats.filter(c => !isRequestChat(c)).reduce((n, c) => n + ((!c.archivedBy?.[me.uid] && !c.mutedBy?.[me.uid]) ? (c.unread?.[me.uid] || 0) : 0), 0);
+    document.title = totalUnread ? `(${totalUnread}) Amar Chat` : 'Amar Chat';
+    const tcb = document.getElementById('t_chats');
+    if (tcb) tcb.textContent = tr('chatsTab') + (totalUnread ? ` (${totalUnread > 99 ? '99+' : totalUnread})` : '');
 
-    if (!list.length) { ls.innerHTML = `<div class="empty">${esc(searchTerm ? tr('noSearch') : showRequests ? 'No message requests.' : showArchived ? tr('noArch') : activeFolder === 'vault' ? 'Vault is empty. Long-press/hold or move chats to Vault.' : tr('noChats'))}</div>`; return; }
+    const archivedCount = visibleChats.filter(c => !!c.archivedBy?.[me.uid]).length;
+    const archslot = document.getElementById('archslot');
+    if (archslot) {
+      let bars = '';
+      if (outboxCnt > 0 || schedCnt > 0) bars += `<div class="archbar" id="qinfo"><span>⏳ Outbox: ${outboxCnt} • ⏰ Scheduled: ${schedCnt}</span><span>Manage</span></div>`;
+      if (showRequests) bars += `<div class="archbar" id="reqtog"><span>← Back to Chats</span><span>Requests (${reqList.length})</span></div>`;
+      else if (reqList.length > 0) bars += `<div class="archbar" id="reqtog"><span>📩 Message Requests</span><span class="badge">${reqList.length}</span></div>`;
+      if (showArchived) bars += `<div class="archbar" id="archtog"><span>${esc(tr('backAllChats'))}</span><span>${archivedCount}</span></div>`;
+      else if (archivedCount > 0 && !showRequests) bars += `<div class="archbar" id="archtog"><span>${esc(tr('archChats'))}</span><span>${archivedCount}</span></div>`;
+      archslot.innerHTML = bars;
+      const qi = document.getElementById('qinfo'); if (qi) qi.onclick = () => openQueueManagerModal(renderBody);
+      const rt = document.getElementById('reqtog'); if (rt) rt.onclick = () => home('chats', false, !showRequests);
+      const tog = document.getElementById('archtog'); if (tog) tog.onclick = () => home('chats', !showArchived, false);
+    }
 
-    ls.innerHTML = list.map(c => {
-      const title = chatTitle(c), isBot = !!c.isBot, oid = otherUid(c), isGrp = !!c.isGroup;
-      const draft = getDraft(c.id), unreadCount = c.unread?.[me.uid] || 0, isMuted = !!c.mutedBy?.[me.uid];
-      const streak = getChatStreak(c.id);
-      const hasUnread = !draft && unreadCount > 0;
-      const isMeLast = !isBot && c.lastSender === me.uid && !draft;
-      let tickHtml = '';
-      if (isMeLast) {
-        const otherSeen = isGrp ? Object.keys(c.seenBy || {}).some(u => u !== me.uid) : !!(oid && c.seenBy?.[oid]);
-        const otherDeliv = isGrp ? Object.keys(c.deliveredBy || {}).some(u => u !== me.uid) : !!(oid && c.deliveredBy?.[oid]);
-        tickHtml = otherSeen ? '<span class="tick seen">✓✓</span>' : otherDeliv ? '<span class="tick">✓✓</span>' : '<span class="tick">✓</span>';
+    const q = searchTerm.trim().toLowerCase();
+    const vaultIds = getVaultChatIds();
+    const preview = c => { const cl = tsMs(c.clearedAt?.[me.uid]); return (cl && tsMs(c.updatedAt) <= cl) ? '' : (c.lastMessage || ''); };
+
+    const filtered = visibleChats.filter(c => {
+      const inVault = vaultIds.includes(c.id);
+      if (activeFolder === 'vault') return vaultUnlocked && inVault;
+      if (inVault) return false;
+      if (showRequests) return !c.isBot && !c.archivedBy?.[me.uid] && isRequestChat(c);
+      if (!c.isBot && !showArchived && isRequestChat(c)) return false;
+      const isArch = !!c.archivedBy?.[me.uid];
+      if (showArchived !== isArch) return false;
+
+      if (activeFolder === 'friends' && (c.isBot || c.isGroup)) return false;
+      if (activeFolder === 'groups' && !c.isGroup) return false;
+      if (activeFolder === 'ai' && !c.isBot) return false;
+      if (activeFolder === 'unread' && !(c.unread?.[me.uid] > 0)) return false;
+      if (activeFolder.startsWith('cf_')) {
+        const fname = activeFolder.slice(3);
+        if (!getFolderChatIds(fname).includes(c.id)) return false;
       }
-      const typingPeers = Object.entries(c.typing || {}).filter(([u, t]) => u !== me.uid && isTyping(t)).map(([u]) => c.memberNames?.[u] || 'Someone');
-      const timeLabel = fmtListTime(c.updatedAtMs);
-      let subHtml;
-      if (typingPeers.length) subHtml = `<span class="typlbl">${esc(isGrp ? `${typingPeers.join(', ')} typing...` : 'typing...')}</span>`;
-      else if (draft) subHtml = `<span class="draftlbl">Draft:</span> ${esc(draft)}`;
-      else { const bodyText = esc(c.lastMessage || 'No messages yet'); subHtml = isMeLast ? `<span class="youlbl">You:</span> ${bodyText}` : bodyText; }
 
-      const onlineDot = (!isBot && !isGrp && oid && isOnline(livePresenceMap[oid])) ? '<span class="onlinedot"></span>' : '';
-      const avPhoto = isBot ? '' : (isGrp ? safeMedia(c.photo) : (profilePhotoOf(userProfilesCache[oid]) || safeMedia(c.memberPhotos?.[oid])));
-      if (!isBot && !isGrp && oid) fetchUserProfileCached(oid, () => renderChats());
-      return `<div class="row ${hasUnread ? 'unrd' : ''}" data-cid="${esc(c.id)}">
-        <div class="av ${isBot ? 'botav' : ''}">${avHtml(avPhoto, title, isGrp, isBot)}${onlineDot}</div>
+      if (!q) return true;
+      const t = chatTitle(c).toLowerCase(), lm = preview(c).toLowerCase(), oid = otherUid(c);
+      const un = (oid && c.memberUsernames?.[oid]) ? c.memberUsernames[oid].toLowerCase() : '';
+      return t.includes(q) || lm.includes(q) || un.includes(q);
+    });
+
+    if (!filtered.length) {
+      ls.innerHTML = q ? `<div class="empty">${esc(tr('noSearch'))}</div>` : showRequests ? '<div class="empty">No pending message requests.</div>' : showArchived ? `<div class="empty">${esc(tr('noArch'))}</div>` : `<div class="empty">${esc(tr('noChats'))}</div>`;
+      return;
+    }
+
+    ls.innerHTML = filtered.map(c => {
+      const t = chatTitle(c), oid = otherUid(c), isBot = !!c.isBot;
+      const photo = isBot ? '' : (c.isGroup ? (c.groupIcon || '') : (profilePhotoOf(userProfilesCache[oid]) || safeMedia(c.memberPhotos?.[oid]) || ''));
+      const isMuted = !!c.mutedBy?.[me.uid], draftTxt = getDraft(c.id).trim(), un = c.unread?.[me.uid] || 0;
+      const typers = Object.entries(c.typing || {}).filter(([u, v]) => u !== me.uid && isTyping(v));
+      const lastTs = tsMs(c.updatedAt) || c.updatedAtMs || 0;
+      const mineLast = !isBot && c.lastSender === me.uid && preview(c) ? `<span class="youlbl">You: </span>` : '';
+      const peerOnline = !isBot && !c.isGroup && oid && showLastSeenPref() && userProfilesCache[oid]?.privacy?.lastSeen !== false && isOnline(livePresenceMap[oid]);
+      const streak = !isBot ? getChatStreak(c.id) : 0;
+      const subHtml = typers.length ? '<span class="typlbl">✍️ typing…</span>'
+        : draftTxt ? `<span class="draftlbl">Draft:</span> ${esc(draftTxt)}`
+        : mineLast + esc(preview(c));
+      return `<div class="row ${un ? 'unrd' : ''}" data-id="${esc(c.id)}" data-t="${esc(t)}" data-oid="${esc(oid || '')}">
+        <div class="av ${isBot ? 'botav' : ''}">${avHtml(photo, t, c.isGroup, isBot)}${peerOnline ? '<span class="onlinedot"></span>' : ''}</div>
         <div class="mid">
-          <div class="t">
-            <span>${esc(title)}</span>
-            ${isBot ? '<span class="aibadge">AI</span>' : ''}
-            ${streak >= 2 ? `<span class="streakpill">🔥 ${streak}d</span>` : ''}
-          </div>
+          <div class="t">${esc(t)} ${isBot ? '<span class="aibadge">SUPER AI</span>' : ''}${streak > 1 ? `<span class="streakpill">🔥 ${streak}</span>` : ''}${isMuted ? '<span title="Muted" style="font-size:12px">🔇</span>' : ''}${c.disappearHours ? ' <span style="font-size:12px">⏱</span>' : ''}</div>
           <div class="s">${subHtml}</div>
+          ${showRequests ? `<div style="margin-top:6px;display:flex;gap:8px" onclick="event.stopPropagation()">
+            <button type="button" class="btn sm accreq" data-cid="${esc(c.id)}" style="padding:4px 10px;font-size:11.5px">Accept</button>
+            <button type="button" class="btn sm danger ignreq" data-cid="${esc(c.id)}" data-oid="${esc(oid || '')}" style="padding:4px 10px;font-size:11.5px">Block</button>
+          </div>` : ''}
         </div>
-        <div class="rmeta">
-          <span class="rtm ${hasUnread ? 'un' : ''}">${esc(timeLabel)}</span>
-          ${hasUnread ? `<span class="badge ${isMuted ? 'mute' : ''}">${unreadCount > 99 ? '99+' : unreadCount}</span>` : ''}
-          ${tickHtml}
-        </div>
+        <div class="rmeta"><span class="rtm ${un && !isMuted ? 'un' : ''}">${fmtListTime(lastTs)}</span>${un ? `<span class="badge ${isMuted ? 'mute' : ''}">${un > 99 ? '99+' : un}</span>` : ''}</div>
       </div>`;
     }).join('');
 
-    ls.querySelectorAll('.row').forEach(row => {
-      row.onclick = () => {
-        const cid = row.dataset.cid;
-        if (cid === aiSyntheticChat.id) return chatView(aiSyntheticChat.id, AI_BOT_NAME, AI_BOT_ID);
-        const c = allChats.find(x => x.id === cid); if (!c) return;
-        chatView(cid, chatTitle(c), otherUid(c), c);
+    ls.querySelectorAll('.accreq').forEach(btn => {
+      btn.onclick = async () => {
+        await db.collection('chats').doc(btn.dataset.cid).set({ acceptedBy: { [me.uid]: true } }, { merge: true });
+        toast('Request accepted'); home('chats', false, false);
       };
     });
-  }
-
-  let latestUserChats = [], latestMemberChats = [];
-  const mergeAndRenderChats = () => {
-    const map = new Map();
-    [...latestUserChats, ...latestMemberChats].forEach(c => {
-      const d = c.data();
-      map.set(c.id, { id: c.id, ...d, updatedAtMs: tsMs(d.updatedAt) });
+    ls.querySelectorAll('.ignreq').forEach(btn => {
+      btn.onclick = async () => {
+        const oid = btn.dataset.oid;
+        if (oid) {
+          await privRef().set({ blocked: firebase.firestore.FieldValue.arrayUnion(oid) }, { merge: true });
+          profile.blocked = [...new Set([...myBlocked(), oid])];
+        }
+        await db.collection('chats').doc(btn.dataset.cid).set({ archivedBy: { [me.uid]: true } }, { merge: true });
+        toast('Blocked & moved'); home('chats', false, true);
+      };
     });
-    allChats = [...map.values()].filter(c => {
-      if (c.isGroup) return true;
-      const oid = (c.members || []).find(u => u && u !== me.uid);
-      return !oid || !myBlocked().includes(oid);
+    ls.querySelectorAll('.row').forEach(r => {
+      r.onclick = () => chatView(r.dataset.id, r.dataset.t, r.dataset.oid || null);
     });
-    const peerUids = new Set();
-    allChats.forEach(c => { if (!c.isGroup && !c.isBot) { const oid = otherUid(c); if (oid) peerUids.add(oid); } });
-    peerUids.forEach(uid => fetchUserProfileCached(uid, () => { renderChats(); renderActiveNow(); }));
-    renderChats(); renderActiveNow();
   };
 
-  addSub(db.collection('chats').where('userId', '==', me.uid).limit(200).onSnapshot(snap => { latestUserChats = snap.docs; mergeAndRenderChats(); }, () => {}));
-  addSub(db.collection('chats').where('members', 'array-contains', me.uid).limit(200).onSnapshot(snap => { latestMemberChats = snap.docs; mergeAndRenderChats(); }, () => {}));
-  addSub(db.collection('presence').limit(200).onSnapshot(snap => {
-    const next = {}; snap.docs.forEach(d => { next[d.id] = d.data(); });
-    livePresenceMap = next; renderChats(); renderActiveNow();
-  }, () => {}));
-  addSub(db.collection('notes').where('visibleTo', 'array-contains', me.uid).limit(100).onSnapshot(snap => {
-    const fn = {};
-    snap.docs.forEach(d => { const x = d.data(); if (x.uid === me.uid) myNote = x; else fn[x.uid] = x; });
-    friendNotes = fn; renderActiveNow();
-  }, () => {}));
+  if (activeTab === 'status') {
+    const stMap = { b: [], c: [] };
+    const stMerge = () => {
+      const seen = new Map();
+      [...stMap.b, ...stMap.c].forEach(x => seen.set(x.id, x));
+      statusDocs = [...seen.values()].filter(x => (x.expiresAt || 0) > Date.now()).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+      renderBody();
+    };
+    const loadStatusPhotos = () => statusDocs.forEach(s => {
+      if (s.uid && s.uid !== me.uid) fetchUserProfileCached(s.uid, () => { if (currentScreenName === 'home') renderBody(); });
+    });
+    const nowMs = Date.now();
+    addSub(subscribeWithIndexFallback(
+      db.collection('statuses').where('uid', '==', me.uid).where('expiresAt', '>', nowMs).limit(100),
+      db.collection('statuses').where('uid', '==', me.uid).limit(100),
+      snap => { stMap.b = snap.docs.map(d => ({ id: d.id, ...d.data() })); stMerge(); loadStatusPhotos(); },
+      () => stMerge()
+    ));
+    addSub(subscribeWithIndexFallback(
+      db.collection('statuses').where('allowedUids', 'array-contains', me.uid).where('expiresAt', '>', nowMs).limit(300),
+      db.collection('statuses').where('allowedUids', 'array-contains', me.uid).limit(300),
+      snap => { stMap.c = snap.docs.map(d => ({ id: d.id, ...d.data() })); stMerge(); loadStatusPhotos(); },
+      () => stMerge()
+    ));
+    if (Date.now() - statusCleanupDoneAt > 120000) {
+      statusCleanupDoneAt = Date.now();
+      db.collection('statuses').where('uid', '==', me.uid).limit(100).get().then(snap => {
+        snap.docs.forEach(d => { if ((d.data().expiresAt || 0) <= Date.now()) d.ref.delete().catch(() => {}); });
+      }).catch(() => {});
+    }
+    renderBody();
+  } else if (activeTab === 'calls') {
+    addSub(subscribeWithIndexFallback(
+      db.collection('users').doc(me.uid).collection('callLogs').orderBy('createdAt', 'desc').limit(100),
+      db.collection('users').doc(me.uid).collection('callLogs').limit(100),
+      snap => {
+        callLogs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
+        callLogs.forEach(c => { if (c.peerUid) fetchUserProfileCached(c.peerUid, () => { if (currentScreenName === 'home') renderBody(); }); });
+        renderBody();
+      },
+      () => renderBody()
+    ));
+    renderBody();
+  } else {
+    const presUnsubs = {};
+    const watchPeerPresence = uid => {
+      if (!uid || uid === AI_BOT_ID || presUnsubs[uid]) return;
+      presUnsubs[uid] = db.collection('presence').doc(uid).onSnapshot(ps => {
+        livePresenceMap[uid] = ps.exists ? ps.data() : null;
+        if (currentScreenName === 'home') renderBody();
+      }, () => {});
+    };
+    addSub(() => { Object.values(presUnsubs).forEach(fn => { try { fn(); } catch (e) {} }); });
 
-  syncMyAudience();
-  if (Date.now() - statusCleanupDoneAt > 3600000) {
-    statusCleanupDoneAt = Date.now();
-    db.collection('statuses').where('expiresAt', '<=', Date.now()).limit(25).get().then(s => {
-      if (!s.empty) { const b = db.batch(); s.docs.forEach(d => b.delete(d.ref)); b.commit().catch(() => {}); }
-    }).catch(() => {});
+    addSub(db.collection('notes').doc(me.uid).onSnapshot(d => {
+      myNote = d.exists ? d.data() : null; renderBody();
+    }, err => console.warn('My note load failed:', err.code || err.message)));
+    addSub(db.collection('notes').where('visibleTo', 'array-contains', me.uid).limit(200).onSnapshot(snap => {
+      friendNotes = {};
+      snap.docs.forEach(d => { if (d.id !== me.uid) friendNotes[d.id] = d.data(); });
+      renderBody();
+    }, err => toast('Notes could not load: ' + (err.code || err.message))));
+    syncMyAudience();
+
+    addSub(subscribeWithIndexFallback(
+      db.collection('chats').where('members', 'array-contains', me.uid).orderBy('updatedAt', 'desc').limit(150),
+      db.collection('chats').where('members', 'array-contains', me.uid).limit(150),
+      snap => {
+        allChats = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (tsMs(b.updatedAt) || b.updatedAtMs || 0) - (tsMs(a.updatedAt) || a.updatedAtMs || 0));
+        allChats.forEach(c => {
+          const oid = otherUid(c);
+          if (oid && oid !== AI_BOT_ID) {
+            watchPeerPresence(oid);
+            fetchUserProfileCached(oid, () => { if (currentScreenName === 'home') renderBody(); });
+          }
+        });
+        renderBody();
+      },
+      err => {
+        const ls = document.getElementById('ls');
+        if (ls) ls.innerHTML = `<div class="empty">Error: ${esc(err.message)}</div>`;
+      }
+    ));
+    renderBody();
   }
 }
 
 /* ---------- NEW CHAT & NEW GROUP ---------- */
-function newChat() {
-  stop(); currentScreenName = 'newchat'; pushSubScreenHistory('newchat'); applyTheme();
-  $app.innerHTML = `<header><button id="bk">←</button>${esc(tr('newChat'))}</header><div class="pad"><div class="addrow"><input type="text" id="uin" placeholder="username or @amar_ai" autocapitalize="off"><button class="btn sm" id="go">Start</button></div><p class="err" id="er"></p></div>`;
-  document.getElementById('bk').onclick = () => home('chats', false);
-  const run = async () => {
-    const raw = document.getElementById('uin').value.trim(), er = document.getElementById('er'); er.textContent = '';
-    try { const t = await lookup(raw); if (t.isBot) return chatView(`ai_${me.uid}`, AI_BOT_NAME, AI_BOT_ID); await openOneToOne(t); }
-    catch (e) { er.textContent = e.message; }
-  };
-  document.getElementById('go').onclick = run;
-  document.getElementById('uin').addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-}
-
-async function openOneToOne(t) {
-  if (!t || !t.uid || t.uid === AI_BOT_ID) return chatView(`ai_${me.uid}`, AI_BOT_NAME, AI_BOT_ID);
-  if (myBlocked().includes(t.uid)) return toast('User is blocked');
-  let peerPhoto = safeChatPhotoField(t.photo || '');
-  if (!peerPhoto) {
-    try { const uSnap = await db.collection('users').doc(t.uid).get(); if (uSnap.exists) peerPhoto = safeChatPhotoField(profilePhotoOf(uSnap.data())); } catch (e) {}
-  }
+async function openOneToOne(u) {
+  if (u.uid === AI_BOT_ID) return chatView(`ai_${me.uid}`, AI_BOT_NAME, AI_BOT_ID);
+  const ids = [me.uid, u.uid].sort(), cid = ids.join('_'), FV = firebase.firestore.FieldValue;
   const myPh = safeChatPhotoField(profilePhotoOf(profile));
-  const ids = [me.uid, t.uid].sort(), cid = ids.join('_'), cref = db.collection('chats').doc(cid);
+  const peerPh = safeChatPhotoField(profilePhotoOf(u));
+  const payload = {
+    isGroup: false, members: ids,
+    memberNames: { [me.uid]: myName(), [u.uid]: u.name },
+    memberUsernames: { [me.uid]: profile.username || '', [u.uid]: u.username || '' },
+    ...(myPh || peerPh ? { memberPhotos: { ...(myPh ? { [me.uid]: myPh } : {}), ...(peerPh ? { [u.uid]: peerPh } : {}) } } : {}),
+    archivedBy: { [me.uid]: false },
+    acceptedBy: { [me.uid]: true }
+  };
+  const cref = db.collection('chats').doc(cid);
   const snap = await cref.get();
   if (!snap.exists) {
-    await cref.set({
-      isGroup: false, members: ids, memberNames: { [me.uid]: myName(), [t.uid]: t.name },
-      memberPhotos: { [me.uid]: myPh, [t.uid]: peerPhoto },
-      acceptedBy: { [me.uid]: true }, lastMessage: '', lastSender: '', unread: { [me.uid]: 0, [t.uid]: 0 }, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-    });
-  } else {
-    const patch = { memberNames: { [me.uid]: myName(), [t.uid]: t.name }, acceptedBy: { [me.uid]: true } };
-    if (myPh || peerPhoto) patch.memberPhotos = { ...(myPh ? { [me.uid]: myPh } : {}), ...(peerPhoto ? { [t.uid]: peerPhoto } : {}) };
-    await cref.set(patch, { merge: true });
+    payload.lastMessage = '';
+    payload.lastSender = '';
+    payload.unread = { [me.uid]: 0, [u.uid]: 0 };
+    payload.updatedAt = FV.serverTimestamp();
+  } else if (tsMs(snap.data().deletedAt?.[me.uid])) {
+    payload.updatedAt = FV.serverTimestamp();
   }
-  chatView(cid, t.name, t.uid);
+  await cref.set(payload, { merge: true });
+  chatView(cid, u.name, u.uid);
+}
+
+function newChat() {
+  stop(); currentScreenName = 'newChat'; pushSubScreenHistory('newChat'); applyTheme();
+  $app.innerHTML = `
+    <header><button id="bk">←</button>${esc(tr('newChat'))}</header>
+    <div class="pad">
+      <div class="addrow"><input type="text" id="un" placeholder="@username (e.g. rahim or amar_ai)" autocapitalize="off"><button class="btn sm" id="go">Chat</button></div>
+      <p class="err" id="err"></p>
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer" id="aibtn">
+        <div style="display:flex;align-items:center;gap:10px"><div class="av botav" style="width:40px;height:40px;font-size:18px">🤖</div><div><b>${AI_BOT_NAME}</b><div class="hint" style="margin:0;font-size:12px">Built-in Smart Assistant (Online Search, Math, Ideas)</div></div></div>
+        <span style="color:var(--g);font-weight:700">Open →</span>
+      </div>
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer" id="qrbtn">
+        <div><b>📲 Share My Profile QR</b><div class="hint" style="margin:0;font-size:12px">Show your @${esc(profile.username || '')} QR code</div></div>
+        <span style="color:var(--g);font-weight:700">Show →</span>
+      </div>
+    </div>`;
+  document.getElementById('bk').onclick = () => home('chats', false);
+  document.getElementById('aibtn').onclick = () => chatView(`ai_${me.uid}`, AI_BOT_NAME, AI_BOT_ID);
+  document.getElementById('qrbtn').onclick = openProfileQrModal;
+  const go = async () => {
+    const errEl = document.getElementById('err'); errEl.textContent = '';
+    try { const u = await lookup(document.getElementById('un').value); await openOneToOne(u); }
+    catch (ex) { errEl.textContent = ex.message; }
+  };
+  document.getElementById('go').onclick = go;
+  document.getElementById('un').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
 }
 
 function newGroup() {
-  stop(); currentScreenName = 'newgroup'; pushSubScreenHistory('newgroup'); applyTheme();
-  const picked = new Map();
+  stop(); currentScreenName = 'newGroup'; pushSubScreenHistory('newGroup'); applyTheme();
+  const added = new Map();
   $app.innerHTML = `
     <header><button id="bk">←</button>${esc(tr('newGroup'))}</header>
     <div class="pad">
-      <input type="text" id="gname" placeholder="Group Name">
-      <div class="addrow"><input type="text" id="gun" placeholder="Add member by username" autocapitalize="off"><button class="btn sm" id="gadd">Add</button></div>
-      <p class="err" id="ger"></p>
-      <div class="chips" id="gchips"></div>
-      <button class="btn" id="gcreate">Create Group</button>
+      <input type="text" id="gn" placeholder="Group Name">
+      <div class="addrow"><input type="text" id="un" placeholder="Add @username" autocapitalize="off"><button class="btn sm" id="add">Add</button></div>
+      <div class="chips" id="ch"></div>
+      <p class="err" id="err"></p>
+      <button class="btn" id="cr">Create Group</button>
     </div>`;
   document.getElementById('bk').onclick = () => home('chats', false);
-  const paint = () => {
-    const box = document.getElementById('gchips');
-    box.innerHTML = [...picked.entries()].map(([uid, u]) => `<span class="chip" data-uid="${esc(uid)}">@${esc(u.username)} ✕</span>`).join('');
-    box.querySelectorAll('.chip').forEach(ch => { ch.onclick = () => { picked.delete(ch.dataset.uid); paint(); }; });
+  const draw = () => { document.getElementById('ch').innerHTML = [...added.values()].map(u => `<span class="chip" data-u="${u.uid}">@${esc(u.username)} ✕</span>`).join(''); };
+  document.getElementById('ch').onclick = e => { if (e.target.dataset.u) { added.delete(e.target.dataset.u); draw(); } };
+  document.getElementById('add').onclick = async () => {
+    const errEl = document.getElementById('err'); errEl.textContent = '';
+    try {
+      const u = await lookup(document.getElementById('un').value);
+      if (u.uid === AI_BOT_ID) throw new Error('Amar AI works in direct chat');
+      if (added.size >= 49) throw new Error('Max 50 members');
+      added.set(u.uid, u); document.getElementById('un').value = ''; draw();
+    } catch (ex) { errEl.textContent = ex.message; }
   };
-  const addM = async () => {
-    const er = document.getElementById('ger'); er.textContent = '';
-    try { const u = await lookup(document.getElementById('gun').value); if (u.isBot) throw new Error('AI bot cannot be added to group'); picked.set(u.uid, u); document.getElementById('gun').value = ''; paint(); }
-    catch (e) { er.textContent = e.message; }
-  };
-  document.getElementById('gadd').onclick = addM;
-  document.getElementById('gun').addEventListener('keydown', e => { if (e.key === 'Enter') addM(); });
-  document.getElementById('gcreate').onclick = async e => {
-    const name = document.getElementById('gname').value.trim(), er = document.getElementById('ger');
-    if (!name) return er.textContent = 'Group name required';
-    if (picked.size < 1) return er.textContent = 'Add at least 1 member';
+  document.getElementById('cr').onclick = async e => {
+    const gname = document.getElementById('gn').value.trim(), errEl = document.getElementById('err');
+    if (!gname) { errEl.textContent = 'Group name required'; return; }
+    if (added.size < 2) { errEl.textContent = 'Add at least 2 members'; return; }
     e.target.disabled = true;
-    const members = [me.uid, ...picked.keys()], memberNames = { [me.uid]: myName() };
-    const myPh = safeChatPhotoField(profilePhotoOf(profile));
-    const memberPhotos = { [me.uid]: myPh };
-    for (const [uid, u] of picked.entries()) {
-      memberNames[uid] = u.name;
-      let uph = safeChatPhotoField(u.photo || '');
-      if (!uph) { try { const us = await db.collection('users').doc(uid).get(); if (us.exists) uph = safeChatPhotoField(profilePhotoOf(us.data())); } catch (ex) {} }
-      memberPhotos[uid] = uph;
-    }
-    const ref = await db.collection('chats').add({ isGroup: true, name, members, memberNames, memberPhotos, acceptedBy: { [me.uid]: true }, admins: [me.uid], lastMessage: '', lastSender: '', unread: {}, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
-    chatView(ref.id, name, null);
+    try {
+      const names = { [me.uid]: myName() }, unames = { [me.uid]: profile.username || '' }, unread = { [me.uid]: 0 };
+      added.forEach(u => { names[u.uid] = u.name; unames[u.uid] = u.username; unread[u.uid] = 0; });
+      const ref = await db.collection('chats').add({
+        isGroup: true, name: gname, admins: [me.uid], members: [me.uid, ...added.keys()],
+        memberNames: names, memberUsernames: unames, unread, archivedBy: { [me.uid]: false },
+        lastMessage: 'Group created', lastSender: me.uid, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      chatView(ref.id, gname, null);
+    } catch (ex) { errEl.textContent = ex.message; e.target.disabled = false; }
   };
 }
 
-/* ---------- CHAT VIEW WITH ALL MEGA FEATURES ---------- */
-function chatView(cid, peerName, peerUid, initialMeta = null) {
+/* ---------- MEDIA GALLERY, STARRED, SEARCH & GROUP SETTINGS ---------- */
+function openGalleryModal(msgs) {
+  const photos = msgs.filter(m => !m.deleted && !m.viewOnce && safeMedia(m.image));
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `<div class="mbox"><div class="mhead"><span>🖼️ Shared Photos (${photos.length})</span><button id="gcl">✕</button></div><div class="mbody">${photos.length ? `<div class="medgrid">${photos.map(p => `<img src="${esc(safeMedia(p.image))}" data-cap="${esc(p.senderName || '')}" alt="">`).join('')}</div>` : '<div class="empty">No photos yet.</div>'}</div></div>`;
+  document.body.appendChild(modal);
+  modal.querySelector('#gcl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  modal.querySelectorAll('.medgrid img').forEach(im => { im.onclick = () => openLightbox(im.src, im.dataset.cap, false); });
+}
+
+function openChatSearchModal(msgs, onJump) {
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `<div class="mbox"><div class="mhead"><span>🔍 Search in Chat</span><button id="scl">✕</button></div><div class="mbody"><input type="text" id="sinp" placeholder="Search messages..."><div id="sres"></div></div></div>`;
+  document.body.appendChild(modal);
+  modal.querySelector('#scl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  const sres = modal.querySelector('#sres'), sinp = modal.querySelector('#sinp');
+  sinp.focus();
+  sinp.oninput = () => {
+    const q = sinp.value.trim().toLowerCase();
+    if (!q) { sres.innerHTML = ''; return; }
+    const hits = msgs.filter(m => !m.deleted && m.text && m.text.toLowerCase().includes(q)).slice(-40).reverse();
+    sres.innerHTML = hits.length ? hits.map(m => `<div class="mrow sitem" data-id="${esc(m.id)}" style="cursor:pointer;flex-direction:column;align-items:flex-start"><b style="font-size:12px;color:var(--g)">${esc(m.senderName || 'User')}</b><span style="font-size:13.5px">${esc(m.text)}</span></div>`).join('') : '<div class="hint">No results</div>';
+    sres.querySelectorAll('.sitem').forEach(el => { el.onclick = () => { modal.remove(); onJump(el.dataset.id); }; });
+  };
+}
+
+function openForwardModal(payload) {
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `<div class="mbox"><div class="mhead"><span>↪️ ${esc(tr('forwardBtn'))}</span><button id="fcl">✕</button></div><div class="mbody" id="fls"><div class="hint">Loading...</div></div></div>`;
+  document.body.appendChild(modal);
+  modal.querySelector('#fcl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  db.collection('chats').where('members', 'array-contains', me.uid).limit(150).get().then(snap => {
+    const fls = modal.querySelector('#fls');
+    const items = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !(c.members || []).some(u => u !== me.uid && myBlocked().includes(u)));
+    if (!items.length) { fls.innerHTML = '<div class="hint">No chats available</div>'; return; }
+    fls.innerHTML = items.map(c => `<div class="mrow fitem" data-id="${esc(c.id)}" style="cursor:pointer"><b>${esc(chatTitle(c))}</b><span style="color:var(--g)">Send →</span></div>`).join('');
+    fls.querySelectorAll('.fitem').forEach(el => {
+      el.onclick = async () => {
+        const target = items.find(x => x.id === el.dataset.id), FV = firebase.firestore.FieldValue, unread = {};
+        (target.members || []).forEach(u => { if (u !== me.uid) unread[u] = FV.increment(1); });
+        await db.collection('chats').doc(target.id).collection('messages').add({
+          senderId: me.uid, senderName: myName(), text: payload.text || null, image: payload.image || null,
+          audio: payload.audio || null, audioMime: payload.audioMime || null, audioDuration: payload.audioDuration || null,
+          file: payload.file || null, forwarded: true, reactions: {}, hiddenFor: [], edited: false, deleted: false,
+          deliveredTo: [me.uid], seenBy: [me.uid], createdAt: FV.serverTimestamp()
+        });
+        await db.collection('chats').doc(target.id).set({
+          lastMessage: payload.file ? `📎 ${payload.file.name || 'File'}` : (payload.audio ? '🎤 Voice message' : (payload.image ? '📷 Photo' : payload.text)),
+          lastSender: me.uid, unread, updatedAt: FV.serverTimestamp()
+        }, { merge: true });
+        modal.remove(); toast('Forwarded');
+      };
+    });
+  }).catch(() => {});
+}
+
+function openPollModal(cid, meta) {
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="mbox">
+      <div class="mhead"><span>📊 Create Poll / Quiz</span><button id="pcl">✕</button></div>
+      <div class="mbody">
+        <label class="togrow" style="padding-top:0"><span>🎯 Quiz Mode (1 Correct Answer)</span><input type="checkbox" id="pquiz"></label>
+        <input type="text" id="pq" maxlength="160" placeholder="Question...">
+        <input type="text" id="po1" maxlength="80" placeholder="Option 1">
+        <input type="text" id="po2" maxlength="80" placeholder="Option 2">
+        <input type="text" id="po3" maxlength="80" placeholder="Option 3 (optional)">
+        <input type="text" id="po4" maxlength="80" placeholder="Option 4 (optional)">
+        <div id="pcorrbox" style="display:none">
+          <label class="hint"><b>Correct Option Number (1-4)</b></label>
+          <select id="pcorr">
+            <option value="0">Option 1</option>
+            <option value="1">Option 2</option>
+            <option value="2">Option 3</option>
+            <option value="3">Option 4</option>
+          </select>
+        </div>
+        <button class="btn" id="psend">Send Poll</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  modal.querySelector('#pcl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  modal.querySelector('#pquiz').onchange = e => {
+    modal.querySelector('#pcorrbox').style.display = e.target.checked ? 'block' : 'none';
+  };
+  modal.querySelector('#psend').onclick = async () => {
+    const q = modal.querySelector('#pq').value.trim();
+    const opts = [1, 2, 3, 4].map(i => modal.querySelector(`#po${i}`).value.trim()).filter(Boolean);
+    if (!q || opts.length < 2) return toast('Enter question and at least 2 options');
+    const isQuiz = modal.querySelector('#pquiz').checked;
+    const correctIndex = isQuiz ? Math.min(opts.length - 1, parseInt(modal.querySelector('#pcorr').value, 10) || 0) : -1;
+    const votes = {}; opts.forEach((_, idx) => { votes[idx] = []; });
+    await directSendToFirestore(cid, { poll: { question: q, options: opts, votes, isQuiz, correctIndex } }, meta);
+    modal.remove();
+  };
+}
+
+function openWallpaperModal(cid, currentWp) {
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="mbox">
+      <div class="mhead"><span>🎨 Chat Wallpaper</span><button id="wcl">✕</button></div>
+      <div class="mbody">
+        <div class="hint">Solid Colors</div>
+        <div class="swatches">${WALLPAPER_COLORS.map(c => `<div class="swatch ${currentWp === c ? 'on' : ''}" data-c="${c}" style="background:${c}"></div>`).join('')}</div>
+        <input type="file" id="wfi" accept="image/*" hidden>
+        <button class="btn sec" id="wimg" style="margin-bottom:8px">🖼️ Choose Custom Image</button>
+        <button class="btn danger" id="wrst">Reset Default</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  modal.querySelector('#wcl').onclick = () => modal.remove();
+  modal.onclick = e => { if (e.target === modal) modal.remove(); };
+  const saveWp = async val => { await db.collection('chats').doc(cid).set({ wallpaper: { [me.uid]: val } }, { merge: true }); modal.remove(); };
+  modal.querySelectorAll('.swatch').forEach(s => { s.onclick = () => saveWp(s.dataset.c); });
+  modal.querySelector('#wrst').onclick = () => saveWp('');
+  modal.querySelector('#wimg').onclick = () => modal.querySelector('#wfi').click();
+  modal.querySelector('#wfi').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const { dataUrl } = await shrink(f, 820, 0.72); await saveWp(dataUrl); } catch (ex) { toast(ex.message); }
+  };
+}
+
+async function openCameraModal(onCapture) {
+  let camStream = null, facing = 'environment';
+  const modal = document.createElement('div'); modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="mbox">
+      <div class="mhead"><span>📸 Camera (HD)</span><button id="ccl">✕</button></div>
+      <div class="mbody">
+        <div class="cambox"><video id="camv" autoplay playsinline muted></video></div>
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button class="btn sec sm" id="cflip" style="flex:1">🔄 Flip</button>
+          <button class="btn sm" id="csnap" style="flex:2">📸 Capture & Send</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  const close = () => { if (camStream) camStream.getTracks().forEach(t => t.stop()); modal.remove(); };
+  modal.querySelector('#ccl').onclick = close;
+  modal.onclick = e => { if (e.target === modal) close(); };
+  const startCam = async () => {
+    if (camStream) camStream.getTracks().forEach(t => t.stop());
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const v = modal.querySelector('#camv'); v.srcObject = camStream; v.play().catch(() => {});
+    } catch (e) { toast('Camera unavailable'); close(); }
+  };
+  await startCam();
+  modal.querySelector('#cflip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCam(); };
+  modal.querySelector('#csnap').onclick = async () => {
+    const v = modal.querySelector('#camv');
+    if (!v.videoWidth) return;
+    const scale = Math.min(1, 1080 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(v.videoWidth * scale);
+    c.height = Math.round(v.videoHeight * scale);
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    let dataUrl = c.toDataURL('image/jpeg', 0.78);
+    if (dataUrl.length > MAX_FREE_MEDIA_CHARS) dataUrl = c.toDataURL('image/jpeg', 0.56);
+    close();
+    await onCapture(dataUrl);
+  };
+}
+
+function groupSettings(cid, meta) {
+  stop(); currentScreenName = 'groupSettings'; pushSubScreenHistory('groupSettings'); applyTheme();
+  const isAdmin = (meta.admins || []).includes(me.uid), members = meta.members || [], names = meta.memberNames || {}, unames = meta.memberUsernames || {};
+  $app.innerHTML = `
+    <header><button id="bk">←</button>Group Info</header>
+    <div class="pad">
+      <div class="pav" id="gav">${avHtml(meta.groupIcon || '', meta.name, true)}</div>
+      <input type="file" id="gfi" accept="image/*" hidden>
+      ${isAdmin ? `<div class="card"><label class="hint">Group Name</label><div class="addrow"><input type="text" id="gnm" value="${esc(meta.name || '')}"><button class="btn sm" id="gsave">${esc(tr('saveBtn'))}</button></div></div><div class="card"><label class="hint">Add Member</label><div class="addrow"><input type="text" id="gun" placeholder="@username" autocapitalize="off"><button class="btn sm" id="gadd">Add</button></div><p class="err" id="gerr"></p></div>` : `<h2 style="text-align:center;margin-top:0">${esc(meta.name || 'Group')}</h2>`}
+      <div class="card"><div class="hint">Members (${members.length})</div>${members.map(uid => `<div class="mrow"><span class="gmem" data-uid="${esc(uid)}" style="cursor:pointer"><b>${esc(names[uid] || uid)}</b> ${unames[uid] ? `<span class="hint">@${esc(unames[uid])}</span>` : ''} ${(meta.admins || []).includes(uid) ? '<span class="chip" style="padding:2px 8px;font-size:11px">Admin</span>' : ''}</span>${isAdmin && uid !== me.uid ? `<button class="btn sm danger rm" data-u="${esc(uid)}" style="padding:5px 10px;font-size:12px">Remove</button>` : ''}</div>`).join('')}</div>
+      <button class="btn danger" id="leave">Leave Group</button>
+    </div>`;
+  document.getElementById('bk').onclick = () => chatView(cid, meta.name || 'Group', null);
+  document.querySelectorAll('.gmem').forEach(el => { if (el.dataset.uid !== me.uid) el.onclick = () => showPublicProfile(el.dataset.uid, names[el.dataset.uid] || 'User'); });
+  if (isAdmin) {
+    document.getElementById('gav').onclick = () => document.getElementById('gfi').click();
+    document.getElementById('gfi').onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try { const sh = await shrink(f, 200, 0.65); await db.collection('chats').doc(cid).update({ groupIcon: sh.dataUrl }); toast('Icon updated'); }
+      catch (ex) { toast(ex.message); }
+    };
+    document.getElementById('gsave').onclick = async () => { const n = document.getElementById('gnm').value.trim(); if (!n) return; await db.collection('chats').doc(cid).update({ name: n }); toast('Saved'); };
+    document.getElementById('gadd').onclick = async () => {
+      const gerr = document.getElementById('gerr'); gerr.textContent = '';
+      try {
+        const u = await lookup(document.getElementById('gun').value);
+        if (u.uid === AI_BOT_ID) throw new Error('Amar AI works in direct chat');
+        if (members.includes(u.uid)) throw new Error('Already a member');
+        await db.collection('chats').doc(cid).update({ members: firebase.firestore.FieldValue.arrayUnion(u.uid), [`memberNames.${u.uid}`]: u.name, [`memberUsernames.${u.uid}`]: u.username, [`unread.${u.uid}`]: 0 });
+        const snap = await db.collection('chats').doc(cid).get(); groupSettings(cid, snap.data());
+      } catch (ex) { gerr.textContent = ex.message; }
+    };
+    document.querySelectorAll('.rm').forEach(b => { b.onclick = async () => { const uid = b.dataset.u; await db.collection('chats').doc(cid).update({ members: firebase.firestore.FieldValue.arrayRemove(uid), admins: firebase.firestore.FieldValue.arrayRemove(uid) }); const snap = await db.collection('chats').doc(cid).get(); groupSettings(cid, snap.data()); }; });
+  }
+  document.getElementById('leave').onclick = async () => {
+    if (!confirm('Leave group?')) return;
+    const rem = members.filter(x => x !== me.uid);
+    if (!rem.length) await db.collection('chats').doc(cid).delete();
+    else {
+      const upd = { members: firebase.firestore.FieldValue.arrayRemove(me.uid), admins: firebase.firestore.FieldValue.arrayRemove(me.uid) };
+      if ((meta.admins || []).length === 1 && meta.admins[0] === me.uid) upd.admins = [rem[0]];
+      await db.collection('chats').doc(cid).update(upd);
+    }
+    home('chats', false);
+  };
+}
+
+/* ---------- VOICE RECORDER & SPEECH TO TEXT ---------- */
+let mediaRec = null, recChunks = [], recTimer = null, recSec = 0, recStream = null, recCancel = false;
+function pickAudioMime() {
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+  for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) if (MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result || ''));
+    r.onerror = () => rej(new Error('File read error'));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function startVoiceRec(onDone) {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Voice recording not supported');
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1, sampleRate: 16000 } });
+    const mime = pickAudioMime();
+    const opts = { audioBitsPerSecond: 24000 };
+    if (mime) opts.mimeType = mime;
+    try { mediaRec = new MediaRecorder(recStream, opts); } catch (e) { mediaRec = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream); }
+    recChunks = []; recSec = 0; recCancel = false;
+    document.getElementById('recbar').classList.add('on');
+    document.getElementById('rectm').textContent = `0:00 / 0:${MAX_FREE_VOICE_SEC}`;
+    recTimer = setInterval(() => {
+      recSec++;
+      const s = String(recSec % 60).padStart(2, '0');
+      document.getElementById('rectm').textContent = `${Math.floor(recSec / 60)}:${s} / 0:${MAX_FREE_VOICE_SEC}`;
+      if (recSec >= MAX_FREE_VOICE_SEC) stopVoiceRec(false);
+    }, 1000);
+    mediaRec.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+    mediaRec.onstop = async () => {
+      clearInterval(recTimer);
+      if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
+      const rb = document.getElementById('recbar'); if (rb) rb.classList.remove('on');
+      if (recCancel || !recChunks.length) return;
+      const actualMime = (mediaRec && mediaRec.mimeType) || mime || 'audio/webm';
+      const blob = new Blob(recChunks, { type: actualMime });
+      const dataUrl = await blobToDataUrl(blob);
+      if (dataUrl.length > MAX_FREE_MEDIA_CHARS) return toast('Voice message beshi boro. Ektu chhoto kore record korun.');
+      await onDone(dataUrl, actualMime, recSec);
+    };
+    mediaRec.start(250);
+  } catch (e) { toast('Microphone permission required'); }
+}
+function stopVoiceRec(cancel) { recCancel = !!cancel; if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop(); }
+
+/* ---------- CHAT VIEW (ALL FEATURES + STICKERS + SILENT + TTL + REMINDERS + VAULT) ---------- */
+function chatView(cid, title, peerUid) {
   stop();
   currentScreenName = 'chat';
   currentOpenChatId = cid;
-  pushSubScreenHistory(`chat:${cid}`);
+  pushSubScreenHistory('chat');
   applyTheme();
 
-  const isAiBot = peerUid === AI_BOT_ID || cid === `ai_${me?.uid}`;
-  let chatMeta = initialMeta ? { ...initialMeta } : { id: cid, isGroup: !peerUid && !isAiBot, isBot: isAiBot, members: peerUid ? [me.uid, peerUid] : [me.uid] };
-  let isGroup = !!chatMeta.isGroup;
-  const activeNick = getChatNick(cid);
-  const displayPeerTitle = () => isAiBot ? AI_BOT_NAME : (activeNick || chatMeta.name || peerName || 'Chat');
+  const isBotChat = peerUid === AI_BOT_ID || cid === `ai_${me?.uid}`;
+  const is1to1 = !isBotChat && !!peerUid;
+  const cref = isBotChat ? null : db.collection('chats').doc(cid);
 
-  let replyTarget = null, editingMsgId = null, viewOnceMode = false, selectedMsgIds = new Set();
-  let allMsgs = [], renderedIds = new Set(), lastDayStr = '', msgLimit = 35, hasMoreOlder = false;
-  let lastTypingSent = 0, lastSeenWrite = 0, searchMode = false, searchQ = '', matchIds = [], matchIdx = -1;
-  let mediaRecorder = null, audioChunks = [], recTimer = null, recSec = 0, audioMime = 'audio/webm';
-  let speechRec = null, isListeningVoice = false;
+  let meta = { members: isBotChat ? [me.uid, AI_BOT_ID] : (is1to1 ? [me.uid, peerUid] : []) };
+  let peerPres = null, peerUserDoc = null, msgs = [], replyState = null, msgLimit = 120;
+  let selectionMode = false, selectedIds = new Set(), lastTyp = 0, typClearT = null, openMenuMsgId = null;
+  let viewOnceNext = false;
+  silentNextSend = false;
+  perMsgTtlSec = 0;
 
-  const myInitial = (myName() || '?')[0]?.toUpperCase() || '?';
-  const streak = getChatStreak(cid);
+  customBackHandler = () => {
+    if (selectionMode) {
+      selectionMode = false; selectedIds.clear();
+      renderHeader(); renderMsgs();
+      return true;
+    }
+    return false;
+  };
 
   $app.innerHTML = `
-    <header id="chdr">
-      <button id="bk">←</button>
-      <div class="av ${isAiBot ? 'botav' : ''}" id="chav" style="width:36px;height:36px;font-size:14px;cursor:pointer">${avHtml(isAiBot ? '' : (isGroup ? safeMedia(chatMeta.photo) : (profilePhotoOf(userProfilesCache[peerUid]) || safeMedia(chatMeta.memberPhotos?.[peerUid]))), displayPeerTitle(), isGroup, isAiBot)}</div>
-      <div class="hinfo" id="hinfo" style="cursor:pointer">
-        <span id="htitle">${esc(displayPeerTitle())} ${streak >= 2 ? `<span class="streakpill">🔥 ${streak}d</span>` : ''}</span>
-        <span class="hsub" id="hsub">${isAiBot ? '🤖 Smart AI • Search, Summary & Translate' : (isGroup ? `${(chatMeta.members || []).length} members` : '')}</span>
-      </div>
-      <button id="schbtn" title="Search">🔍</button>
-      ${(!isGroup && !isAiBot && peerUid) ? '<button id="acall" title="Audio Call">📞</button><button id="vcall" title="Video Call">📹</button>' : ''}
-      <button id="copt" title="Chat Options">⋮</button>
-    </header>
-    <div class="searchbox" id="msearch" style="display:none">
-      <input type="text" id="msearchin" placeholder="Search in chat...">
-      <span id="msearchcnt" class="hint" style="margin:0;white-space:nowrap">0/0</span>
-      <button class="btn sm sec" id="mprev" style="padding:5px 8px;font-size:12px">▲</button>
-      <button class="btn sm sec" id="mnext" style="padding:5px 8px;font-size:12px">▼</button>
-      <button class="btn sm danger" id="mclose" style="padding:5px 8px;font-size:12px">✕</button>
-    </div>
-    <div id="pinbar" class="pinbar" style="display:none"><span id="pinicon">📌</span><span class="ptxt" id="pintxt"></span><span id="pinunpin" style="font-weight:700;cursor:pointer">✕</span></div>
-    <div class="menu top" id="cmenu" style="display:none">
-      ${(!isGroup && !isAiBot) ? '<div id="cm_prof">👤 View Profile & Close Friends</div>' : ''}
-      ${!isAiBot ? '<div id="cm_nick">🏷 Set Custom Nickname</div>' : ''}
-      ${!isAiBot ? '<div id="cm_vault">🔒 Move to / Remove from Vault</div>' : ''}
-      ${!isAiBot ? '<div id="cm_folder">📁 Assign to Folder</div>' : ''}
-      <div id="cm_sum">📝 Summarize Recent Chat</div>
-      <div id="cm_trall">🌐 Translate Messages</div>
-      <div id="cm_exp">📤 Export Chat (.txt)</div>
-      ${isGroup ? '<div id="cm_ginfo">👥 Group Info & Members</div>' : ''}
-      ${!isAiBot ? '<div id="cm_dis">⏳ Disappearing Timer</div>' : ''}
-      <div id="cm_wp">🖼 Chat Wallpaper</div>
-      ${!isAiBot ? '<div id="cm_mute">🔕 Mute / Unmute</div>' : ''}
-      ${!isAiBot ? '<div id="cm_arch">📦 Archive / Unarchive</div>' : ''}
-      <div id="cm_clr">🧹 Clear Chat</div>
-      ${(!isGroup && !isAiBot && peerUid) ? '<div id="cm_blk" style="color:#ef4444">🚫 Block User</div>' : ''}
-      ${isGroup ? '<div id="cm_lv" style="color:#ef4444">🚪 Leave Group</div>' : ''}
-    </div>
-    <div class="msgs" id="msgs"></div>
-    <button class="tobot" id="tobot" style="display:none" title="Scroll to bottom">↓</button>
-    <div id="smartslot"></div>
+    <div id="hdrslot"></div>
+    <div id="pinslot"></div>
+    <div class="msgs" id="ms"><div class="empty">Loading...</div></div>
+    <button class="tobot" id="tobot" style="display:none" title="Latest">⬇</button>
     <div class="tonebar" id="tonebar">
-      <button type="button" class="tchip" id="tc_silent" title="Send without sound/alert">🤫 Silent</button>
-      <button type="button" class="tchip" id="tc_ttl" title="Per-message self-destruct timer">⏱ Timer: Off</button>
-      <button type="button" class="tchip" id="tc_poll">📊 Poll / Quiz</button>
-      <button type="button" class="tchip" id="tc_stk">🏷 Sticker</button>
-      <button type="button" class="tchip" id="tc_sched">⏰ Schedule</button>
-      <button type="button" class="tchip" id="tc_rem">📌 Task</button>
+      <button type="button" class="tchip" id="t_silent" title="Silent Send (No Notification Sound)">🤫 Silent: OFF</button>
+      <button type="button" class="tchip" id="t_ttl" title="Self-Destruct Timer for Next Message">🔥 Timer: OFF</button>
+      <button type="button" class="tchip" id="t_sticker" title="Quick Sticker Pack">🏷 Stickers</button>
+      <button type="button" class="tchip" id="t_tone" title="AI Tone Rewrite">✨ AI Rewrite</button>
+      <button type="button" class="tchip" id="t_summ" title="AI Chat Summary">📝 Summary</button>
     </div>
-    <div class="replybar" id="rbar"><div class="rtxt" id="rtxt"></div><button id="rcancel">✕</button></div>
-    <div class="recbar" id="recbar"><span>🔴 Recording <b id="rectm">00:00</b></span><button class="stop" id="recstop">${esc(tr('sendBtn'))}</button><button class="cncl" id="reccncl">${esc(tr('cancelBtn'))}</button></div>
-    <div class="emojipanel" id="epanel"></div>
-    <div id="barslot"></div>`;
+    <div class="quickchips" id="qchips"></div>
+    <div class="mentionpop" id="mpop" style="display:none"></div>
+    <div class="replybar" id="rbar"><span class="rtxt" id="rtxt"></span><button id="rcncl" title="Cancel">✕</button></div>
+    <div class="recbar" id="recbar"><span>🔴 Recording... <span id="rectm">0:00</span></span><span style="flex:1"></span><button class="cncl" id="reccncl">${esc(tr('cancelBtn'))}</button><button class="stop" id="recstop">${esc(tr('sendBtn'))}</button></div>
+    <div class="emojipanel" id="epanel">${EMOJIS.map(e => `<button type="button">${e}</button>`).join('')}</div>
+    <div id="botslot"></div>`;
 
-  const $msgs = document.getElementById('msgs'), $tobot = document.getElementById('tobot');
-  const $rbar = document.getElementById('rbar'), $rtxt = document.getElementById('rtxt'), $epanel = document.getElementById('epanel');
-  const $barslot = document.getElementById('barslot'), $cmenu = document.getElementById('cmenu');
-
-  let translatedCache = {}; // msgId -> translatedText
-
-  const applyWp = () => {
-    const wp = chatMeta.wallpaper || '';
-    if (wp.startsWith('#')) { $msgs.style.backgroundImage = 'none'; $msgs.style.backgroundColor = wp; }
-    else if (safeMedia(wp)) { $msgs.style.backgroundImage = `url("${safeMedia(wp)}")`; $msgs.style.backgroundColor = ''; }
-    else { $msgs.style.backgroundImage = 'none'; $msgs.style.backgroundColor = ''; }
-  };
-  applyWp();
-
-  const updateChatHeaderPhoto = () => {
-    const chav = document.getElementById('chav');
-    if (!chav || isAiBot) return;
-    const ph = isGroup ? safeMedia(chatMeta.photo) : (profilePhotoOf(userProfilesCache[peerUid]) || safeMedia(chatMeta.memberPhotos?.[peerUid]));
-    chav.innerHTML = avHtml(ph, displayPeerTitle(), isGroup, false);
-  };
-  if (!isAiBot && !isGroup && peerUid) {
-    fetchUserProfileCached(peerUid, () => updateChatHeaderPhoto());
-  }
-
-  let autoScrolledOnce = false, isNearBottom = true;
-  const scrollBottom = (force = false) => {
-    requestAnimationFrame(() => {
-      if (force || !autoScrolledOnce || isNearBottom) {
-        $msgs.scrollTop = $msgs.scrollHeight + 1000;
-        autoScrolledOnce = true; isNearBottom = true;
-        if ($tobot) $tobot.style.display = 'none';
-      }
-    });
-  };
-  $msgs.addEventListener('scroll', () => {
-    isNearBottom = ($msgs.scrollHeight - $msgs.scrollTop - $msgs.clientHeight) < 120;
-    if ($tobot) $tobot.style.display = isNearBottom ? 'none' : 'flex';
-  }, { passive: true });
-  $tobot.onclick = () => scrollBottom(true);
-
-  const exitChat = () => {
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (e) {} }
-    stopSpeechRec();
-    if (cid && !isAiBot && me) db.collection('chats').doc(cid).set({ typing: { [me.uid]: 0 } }, { merge: true }).catch(() => {});
-    goToChatList();
-  };
-  document.getElementById('bk').onclick = exitChat;
-
-  const openHeaderProfile = () => { if (!isGroup && !isAiBot && peerUid) showPublicProfile(peerUid, displayPeerTitle()); };
-  document.getElementById('chav').onclick = openHeaderProfile;
-  document.getElementById('hinfo').onclick = openHeaderProfile;
-
-  const acall = document.getElementById('acall'), vcall = document.getElementById('vcall');
-  if (acall) acall.onclick = () => startCall(peerUid, displayPeerTitle(), false);
-  if (vcall) vcall.onclick = () => startCall(peerUid, displayPeerTitle(), true);
-
-  document.getElementById('copt').onclick = e => { e.stopPropagation(); $cmenu.style.display = $cmenu.style.display === 'none' ? 'block' : 'none'; };
-  const hideCm = () => { $cmenu.style.display = 'none'; };
-  document.addEventListener('click', hideCm); addSub(() => document.removeEventListener('click', hideCm));
-
-  const cmProf = document.getElementById('cm_prof'); if (cmProf) cmProf.onclick = () => { hideCm(); openHeaderProfile(); };
-  const cmNick = document.getElementById('cm_nick');
-  if (cmNick) cmNick.onclick = () => {
-    hideCm();
-    const nv = prompt('Set custom nickname for this chat (empty to reset):', getChatNick(cid));
-    if (nv === null) return;
-    setChatNick(cid, nv);
-    document.getElementById('htitle').innerHTML = `${esc(displayPeerTitle())} ${streak >= 2 ? `<span class="streakpill">🔥 ${streak}d</span>` : ''}`;
-    toast('Nickname updated');
-  };
-  const cmVault = document.getElementById('cm_vault');
-  if (cmVault) cmVault.onclick = () => {
-    hideCm();
-    const cur = getVaultChatIds();
-    if (cur.includes(cid)) { saveVaultChatIds(cur.filter(x => x !== cid)); toast('Removed from Vault'); }
-    else { saveVaultChatIds([...cur, cid]); toast('🔒 Moved to Locked Chat Vault'); }
-  };
-  const cmFolder = document.getElementById('cm_folder');
-  if (cmFolder) cmFolder.onclick = () => {
-    hideCm();
-    const fn = prompt('Folder name (e.g. Friends, Work, VIP):');
-    if (!fn || !fn.trim()) return;
-    const clean = fn.trim().slice(0, 18);
-    const flist = getCustomFolders(); if (!flist.includes(clean)) { flist.push(clean); saveCustomFolders(flist); }
-    const fids = getFolderChatIds(clean); if (!fids.includes(cid)) { fids.push(cid); saveFolderChatIds(clean, fids); }
-    toast(`Assigned to 📁 ${clean}`);
-  };
-  document.getElementById('cm_sum').onclick = () => {
-    hideCm();
-    const sum = buildChatSummary(allMsgs);
-    const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `<div class="mbox"><div class="mhead"><span>📝 AI Chat Summary</span><button id="sumcl">✕</button></div><div class="mbody"><div style="white-space:pre-wrap;font-size:13.5px;line-height:1.5">${formatBotMessageHtml(sum)}</div></div></div>`;
-    document.body.appendChild(modal);
-    modal.querySelector('#sumcl').onclick = () => modal.remove();
-    modal.onclick = e => { if (e.target === modal) modal.remove(); };
-  };
-  document.getElementById('cm_trall').onclick = async () => {
-    hideCm();
-    const targetLang = prompt('Translate recent messages to (en / bn / banglish):', 'en');
-    if (!targetLang) return;
-    const recent = allMsgs.filter(m => !m.deleted && m.text).slice(-12);
-    toast('Translating...');
-    for (const m of recent) {
-      translatedCache[m.id] = await translateTextSmart(m.text, targetLang.trim().toLowerCase());
+  const $ms = document.getElementById('ms'), $tobot = document.getElementById('tobot');
+  const nearBottom = () => $ms.scrollHeight - $ms.scrollTop - $ms.clientHeight < 140;
+  const scrollBot = () => { $ms.scrollTop = $ms.scrollHeight; $tobot.style.display = 'none'; };
+  $ms.addEventListener('scroll', () => { $tobot.style.display = nearBottom() ? 'none' : 'flex'; });
+  $tobot.onclick = scrollBot;
+  $ms.addEventListener('click', e => {
+    if (!e.target.closest('.act') && openMenuMsgId) {
+      openMenuMsgId = null;
+      $ms.querySelectorAll('.b.open').forEach(x => x.classList.remove('open'));
     }
-    renderAll();
-    toast('Translated recent messages');
-  };
-  document.getElementById('cm_exp').onclick = () => {
-    hideCm();
-    const lines = allMsgs.filter(m => !m.deleted).map(m => `[${new Date(m.createdAtMs || Date.now()).toLocaleString()}] ${m.senderName || 'User'}: ${m.text || (m.image ? '[Photo]' : m.audio ? '[Voice]' : m.file ? '[File]' : m.sticker ? '[Sticker]' : '')}`);
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = `amar_chat_${cid}.txt`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast('Chat exported');
-  };
+  });
 
-  /* Silent, Per-message Timer, Poll/Quiz, Sticker, Schedule, Task */
-  const tcSilent = document.getElementById('tc_silent');
-  tcSilent.onclick = () => {
+  /* Quick Tone & Utility Toolbar Handlers */
+  const silentBtn = document.getElementById('t_silent');
+  silentBtn.onclick = () => {
     silentNextSend = !silentNextSend;
-    tcSilent.classList.toggle('on', silentNextSend);
-    toast(silentNextSend ? '🤫 Silent mode ON for next message' : 'Silent mode OFF');
+    silentBtn.classList.toggle('on', silentNextSend);
+    silentBtn.textContent = silentNextSend ? '🤫 Silent: ON' : '🤫 Silent: OFF';
   };
 
-  const tcTtl = document.getElementById('tc_ttl');
-  const ttlCycle = [0, 30, 300, 3600, 86400];
-  tcTtl.onclick = () => {
-    const idx = ttlCycle.indexOf(perMsgTtlSec);
-    perMsgTtlSec = ttlCycle[(idx + 1) % ttlCycle.length];
-    const lbl = perMsgTtlSec === 0 ? 'Off' : perMsgTtlSec < 60 ? `${perMsgTtlSec}s` : perMsgTtlSec < 3600 ? `${Math.round(perMsgTtlSec / 60)}m` : `${Math.round(perMsgTtlSec / 3600)}h`;
-    tcTtl.textContent = `⏱ Timer: ${lbl}`;
-    tcTtl.classList.toggle('on', perMsgTtlSec > 0);
-    toast(perMsgTtlSec ? `Self-destruct timer: ${lbl}` : 'Self-destruct timer off');
+  const ttlBtn = document.getElementById('t_ttl');
+  const ttlCycle = [0, 10, 60, 3600];
+  const ttlLabels = { 0: '🔥 Timer: OFF', 10: '🔥 10s', 60: '🔥 1m', 3600: '🔥 1h' };
+  ttlBtn.onclick = () => {
+    const nextIdx = (ttlCycle.indexOf(perMsgTtlSec) + 1) % ttlCycle.length;
+    perMsgTtlSec = ttlCycle[nextIdx];
+    ttlBtn.classList.toggle('on', perMsgTtlSec > 0);
+    ttlBtn.textContent = ttlLabels[perMsgTtlSec];
   };
 
-  document.getElementById('tc_poll').onclick = () => {
+  document.getElementById('t_sticker').onclick = () => {
+    const STICKERS = ['🎉 Party Time!', '🔥 On Fire!', '❤️ Love You!', '😂 LOL!', '💯 100% True', '🙏 Thank You!', '🚀 Let’s Go!', '😴 Sleepy...'];
     const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `
-      <div class="mbox">
-        <div class="mhead"><span>📊 Create Poll / Quiz</span><button id="pcl">✕</button></div>
-        <div class="mbody">
-          <input type="text" id="pq" placeholder="Ask a question...">
-          <input type="text" class="popt" placeholder="Option 1">
-          <input type="text" class="popt" placeholder="Option 2">
-          <input type="text" class="popt" placeholder="Option 3 (optional)">
-          <input type="text" class="popt" placeholder="Option 4 (optional)">
-          <label class="togrow"><span style="font-size:13px">🧠 Quiz Mode (Option 1 = Correct Answer)</span><input type="checkbox" id="pisquiz"></label>
-          <button class="btn" id="psend" style="margin-top:8px">Send Poll / Quiz</button>
-        </div>
-      </div>`;
-    document.body.appendChild(modal);
-    modal.querySelector('#pcl').onclick = () => modal.remove();
-    modal.onclick = e => { if (e.target === modal) modal.remove(); };
-    modal.querySelector('#psend').onclick = async () => {
-      const q = modal.querySelector('#pq').value.trim(), opts = [...modal.querySelectorAll('.popt')].map(x => x.value.trim()).filter(Boolean);
-      const isQuiz = modal.querySelector('#pisquiz').checked;
-      if (!q || opts.length < 2) return toast('Question & 2+ options required');
-      modal.remove();
-      await sendPayload({ poll: { question: q, options: opts, votes: {}, isQuiz, correctIdx: isQuiz ? 0 : -1 } });
-    };
-  };
-
-  document.getElementById('tc_stk').onclick = async () => {
-    const stickers = ['🔥 ON FIRE', '❤️ LOVE YOU', '😂 LOLOL', '👏 BRAVO', '🥳 PARTY', '💯 FACTS', '🙏 PLEASE', '😎 COOL'];
-    const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `<div class="mbox" style="max-width:340px"><div class="mhead"><span>🏷 Quick Stickers</span><button id="stkcl">✕</button></div><div class="mbody"><div class="stickergrid">${stickers.map(s => `<div class="stkpill" data-s="${esc(s)}">${esc(s)}</div>`).join('')}</div></div></div>`;
+    modal.innerHTML = `<div class="mbox" style="max-width:360px"><div class="mhead"><span>🏷 Send Sticker</span><button id="stkcl">✕</button></div><div class="mbody"><div class="stickergrid">${STICKERS.map(s => `<div class="stkpill" data-s="${esc(s)}">${esc(s)}</div>`).join('')}</div></div></div>`;
     document.body.appendChild(modal);
     modal.querySelector('#stkcl').onclick = () => modal.remove();
     modal.onclick = e => { if (e.target === modal) modal.remove(); };
     modal.querySelectorAll('.stkpill').forEach(p => p.onclick = async () => {
-      const st = p.dataset.s; modal.remove(); await sendPayload({ sticker: st });
+      modal.remove();
+      await sendPayload({ sticker: p.dataset.s });
     });
   };
 
-  document.getElementById('tc_sched').onclick = () => {
-    const ta = document.getElementById('ta'), txt = ta ? ta.value.trim() : '';
-    if (!txt) return toast('Type a message first to schedule');
+  document.getElementById('t_tone').onclick = () => {
+    const inp = document.getElementById('tx');
+    const raw = inp?.value.trim();
+    if (!raw) return toast('Type a message in the box first to rewrite!');
     const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `<div class="mbox"><div class="mhead"><span>⏰ Schedule Message</span><button id="sccl">✕</button></div><div class="mbody"><p class="hint">${esc(txt)}</p><input type="datetime-local" id="scdt"><button class="btn" id="scsave">Schedule</button></div></div>`;
+    const rewrites = [
+      { label: '💼 Formal / Polite', text: `Assalamu Alaikum / Hello, ${raw.charAt(0).toUpperCase() + raw.slice(1)}. Kindly let me know your thoughts.` },
+      { label: '😊 Friendly / Casual', text: `Hey! 😊 ${raw} — ki bolo?` },
+      { label: '⚡ Short & Direct', text: raw.split(/\s+/).slice(0, 8).join(' ') + '!' }
+    ];
+    modal.innerHTML = `<div class="mbox" style="max-width:380px"><div class="mhead"><span>✨ AI Tone Rewriter</span><button id="tncl">✕</button></div><div class="mbody">${rewrites.map((r, i) => `<div class="card tnpick" data-i="${i}" style="cursor:pointer"><b>${esc(r.label)}</b><div style="font-size:13.5px;margin-top:4px">${esc(r.text)}</div></div>`).join('')}</div></div>`;
     document.body.appendChild(modal);
-    modal.querySelector('#sccl').onclick = () => modal.remove();
+    modal.querySelector('#tncl').onclick = () => modal.remove();
     modal.onclick = e => { if (e.target === modal) modal.remove(); };
-    modal.querySelector('#scsave').onclick = () => {
-      const sendAt = new Date(modal.querySelector('#scdt').value).getTime();
-      if (!sendAt || sendAt <= Date.now()) return toast('Select future time');
-      const cur = getScheduled();
-      if (!saveScheduled([...cur, { id: 'sch_' + Date.now(), chatId: cid, text: txt, sendAt, chatMetaSnapshot: { isGroup, members: chatMeta.members || (peerUid ? [me.uid, peerUid] : [me.uid]), name: displayPeerTitle() } }])) return;
-      if (ta) { ta.value = ''; setDraft(cid, ''); }
-      modal.remove(); toast('Scheduled!');
-    };
+    modal.querySelectorAll('.tnpick').forEach(c => c.onclick = () => {
+      inp.value = rewrites[+c.dataset.i].text;
+      setDraft(cid, inp.value);
+      modal.remove();
+      inp.focus();
+    });
   };
 
-  document.getElementById('tc_rem').onclick = () => {
-    const ta = document.getElementById('ta'), def = ta ? ta.value.trim() : '';
-    const task = prompt('Save as Reminder / Task:', def);
-    if (!task || !task.trim()) return;
-    const cur = getReminders();
-    cur.unshift({ id: 'r_' + Date.now(), text: task.trim(), done: false, createdAt: Date.now() });
-    saveReminders(cur);
-    toast('📌 Saved to Reminders & Tasks!');
+  document.getElementById('t_summ').onclick = () => toast(buildChatSummary(msgs));
+
+  const renderSmartChips = () => {
+    const qc = document.getElementById('qchips');
+    if (!qc) return;
+    if (isBotChat) {
+      const prompts = ['Amar Chat er owner ke?', 'Aj koto tarikh?', 'Ekta joke bolo', 'Write a cool status caption'];
+      qc.innerHTML = prompts.map(p => `<button type="button" class="qchip" data-q="${esc(p)}">${esc(p)}</button>`).join('');
+    } else {
+      const lastIn = [...msgs].reverse().find(m => m.senderId !== me.uid && !m.deleted && m.text);
+      const suggestions = getSmartReplies(lastIn?.text || '');
+      qc.innerHTML = suggestions.map(s => `<button type="button" class="qchip" data-q="${esc(s)}">${esc(s)}</button>`).join('');
+    }
+    qc.querySelectorAll('.qchip').forEach(btn => {
+      btn.onclick = () => {
+        const inp = document.getElementById('tx');
+        if (!inp) return;
+        inp.value = btn.dataset.q;
+        setDraft(cid, inp.value);
+        inp.focus();
+      };
+    });
   };
 
-  /* In-chat Search */
-  const msearch = document.getElementById('msearch'), msearchin = document.getElementById('msearchin'), msearchcnt = document.getElementById('msearchcnt');
-  document.getElementById('schbtn').onclick = () => {
-    searchMode = !searchMode; msearch.style.display = searchMode ? 'flex' : 'none';
-    if (searchMode) msearchin.focus();
-    else { searchQ = ''; msearchin.value = ''; matchIds = []; matchIdx = -1; msearchcnt.textContent = '0/0'; $msgs.querySelectorAll('.b.hi').forEach(el => el.classList.remove('hi')); }
-  };
-  const jumpToMatch = idx => {
-    $msgs.querySelectorAll('.b.hi').forEach(el => el.classList.remove('hi'));
-    if (!matchIds.length) { msearchcnt.textContent = '0/0'; return; }
-    matchIdx = (idx + matchIds.length) % matchIds.length;
-    msearchcnt.textContent = `${matchIdx + 1}/${matchIds.length}`;
-    const target = $msgs.querySelector(`.b[data-id="${matchIds[matchIdx]}"]`);
-    if (target) { target.classList.add('hi'); target.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-  };
-  const runSearch = () => {
-    searchQ = msearchin.value.trim().toLowerCase();
-    matchIds = !searchQ ? [] : allMsgs.filter(m => !m.deleted && String(m.text || '').toLowerCase().includes(searchQ)).map(m => m.id);
-    matchIdx = matchIds.length ? 0 : -1;
-    jumpToMatch(0);
-  };
-  msearchin.oninput = runSearch;
-  document.getElementById('mprev').onclick = () => jumpToMatch(matchIdx - 1);
-  document.getElementById('mnext').onclick = () => jumpToMatch(matchIdx + 1);
-  document.getElementById('mclose').onclick = () => document.getElementById('schbtn').click();
-
-  let selectionMode = false;
-  const updateSelectionHeader = () => {
-    const hdr = document.getElementById('chdr');
-    if (!selectionMode) {
-      hdr.classList.remove('selhdr');
-      hdr.innerHTML = `<button id="bk">←</button><div class="av ${isAiBot ? 'botav' : ''}" id="chav" style="width:36px;height:36px;font-size:14px;cursor:pointer">${avHtml(isAiBot ? '' : (isGroup ? safeMedia(chatMeta.photo) : (profilePhotoOf(userProfilesCache[peerUid]) || safeMedia(chatMeta.memberPhotos?.[peerUid]))), displayPeerTitle(), isGroup, isAiBot)}</div><div class="hinfo" id="hinfo" style="cursor:pointer"><span id="htitle">${esc(displayPeerTitle())}</span><span class="hsub" id="hsub">${isAiBot ? '🤖 Smart AI' : (isGroup ? `${(chatMeta.members || []).length} members` : '')}</span></div><button id="schbtn">🔍</button>${(!isGroup && !isAiBot && peerUid) ? '<button id="acall">📞</button><button id="vcall">📹</button>' : ''}<button id="copt">⋮</button>`;
-      document.getElementById('bk').onclick = exitChat;
-      document.getElementById('chav').onclick = openHeaderProfile;
-      document.getElementById('hinfo').onclick = openHeaderProfile;
-      document.getElementById('schbtn').onclick = () => { searchMode = !searchMode; msearch.style.display = searchMode ? 'flex' : 'none'; if (searchMode) msearchin.focus(); };
-      const ac = document.getElementById('acall'), vc = document.getElementById('vcall');
-      if (ac) ac.onclick = () => startCall(peerUid, displayPeerTitle(), false);
-      if (vc) vc.onclick = () => startCall(peerUid, displayPeerTitle(), true);
-      document.getElementById('copt').onclick = e => { e.stopPropagation(); $cmenu.style.display = $cmenu.style.display === 'none' ? 'block' : 'none'; };
+  const renderHeader = () => {
+    const hdr = document.getElementById('hdrslot');
+    if (!hdr) return;
+    if (selectionMode) {
+      hdr.innerHTML = `<header class="selhdr"><button id="selcncl">✕</button><span>${selectedIds.size} selected</span><span class="sp"></span><button id="selcopy" title="Copy">📋</button><button id="selfwd" title="Forward">↪️</button><button id="seldel" title="Delete">🗑️</button></header>`;
+      document.getElementById('selcncl').onclick = () => { selectionMode = false; selectedIds.clear(); renderHeader(); renderMsgs(); };
+      document.getElementById('selcopy').onclick = async () => {
+        const txt = msgs.filter(m => selectedIds.has(m.id) && m.text).map(m => `${m.senderName}: ${m.text}`).join('\n');
+        if (txt && navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+        toast(tr('copied')); selectionMode = false; selectedIds.clear(); renderHeader(); renderMsgs();
+      };
+      document.getElementById('selfwd').onclick = () => {
+        const first = msgs.find(m => selectedIds.has(m.id));
+        if (first) openForwardModal(first);
+        selectionMode = false; selectedIds.clear(); renderHeader(); renderMsgs();
+      };
+      document.getElementById('seldel').onclick = async () => {
+        if (!confirm(`Delete ${selectedIds.size} messages for you?`)) return;
+        for (const id of selectedIds) {
+          if (isBotChat) {
+            const arr = getAiHistory(me.uid).filter(x => x.id !== id);
+            saveAiHistory(me.uid, arr);
+            msgs = arr;
+          } else {
+            await cref.collection('messages').doc(id).update({ hiddenFor: firebase.firestore.FieldValue.arrayUnion(me.uid) }).catch(() => {});
+          }
+        }
+        selectionMode = false; selectedIds.clear(); renderHeader(); renderMsgs();
+      };
       return;
     }
-    hdr.classList.add('selhdr');
-    hdr.innerHTML = `<button id="selcancel">✕</button><span>${selectedMsgIds.size} selected</span><span class="sp"></span><button id="selcopy" title="Copy">📋</button><button id="selfwd" title="Forward">↪</button><button id="seldel" title="Delete">🗑</button>`;
-    document.getElementById('selcancel').onclick = () => { selectionMode = false; selectedMsgIds.clear(); updateSelectionHeader(); renderAll(); };
-    document.getElementById('selcopy').onclick = async () => {
-      const txt = allMsgs.filter(m => selectedMsgIds.has(m.id) && !m.deleted && m.text).map(m => `${m.senderName}: ${m.text}`).join('\n');
-      if (txt && navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt);
-      toast('Copied selected');
-    };
-    document.getElementById('selfwd').onclick = () => {
-      const items = allMsgs.filter(m => selectedMsgIds.has(m.id) && !m.deleted && (m.text || m.image));
-      if (!items.length) return toast('Select text/photo messages');
-      openForwardModal({ text: items.map(x => x.text).filter(Boolean).join('\n') || null, image: items.find(x => x.image)?.image || null, fromName: 'Multiple' });
-    };
-    document.getElementById('seldel').onclick = async () => {
-      if (!confirm(`Delete ${selectedMsgIds.size} messages?`)) return;
-      for (const mid of [...selectedMsgIds]) {
-        const m = allMsgs.find(x => x.id === mid);
-        if (!m) continue;
-        if (m.senderId === me.uid) await db.collection('chats').doc(cid).collection('messages').doc(mid).update({ deleted: true, text: null, image: null, audio: null, file: null });
-        else await db.collection('chats').doc(cid).collection('messages').doc(mid).update({ hiddenFor: firebase.firestore.FieldValue.arrayUnion(me.uid) });
-      }
-      selectionMode = false; selectedMsgIds.clear(); updateSelectionHeader();
-    };
-  };
 
-  const setReply = m => {
-    if (!m || m.deleted) return;
-    replyTarget = { id: m.id, senderName: m.senderName || 'User', preview: m.text || (m.image ? '📷 Photo' : m.audio ? '🎤 Voice' : m.file ? `📎 ${m.file.name || 'File'}` : m.sticker ? `🏷 ${m.sticker}` : 'Message') };
-    $rtxt.textContent = `Replying to ${replyTarget.senderName}: ${replyTarget.preview}`;
-    $rbar.classList.add('on');
-    const ta = document.getElementById('ta'); if (ta) ta.focus();
-  };
-  document.getElementById('rcancel').onclick = () => { replyTarget = null; $rbar.classList.remove('on'); };
+    const dispTitle = isBotChat ? AI_BOT_NAME : (getChatNick(cid) || meta.name || peerUserDoc?.name || title);
+    const typers = isBotChat ? [] : Object.entries(meta.typing || {}).filter(([u, v]) => u !== me.uid && isTyping(v)).map(([u]) => meta.memberNames?.[u] || 'Typing');
+    const canSeePeer = !peerUserDoc || peerUserDoc.privacy?.lastSeen !== false;
+    const streak = !isBotChat ? getChatStreak(cid) : 0;
+    const sub = isBotChat ? '🤖 Free Built-in AI Assistant'
+      : typers.length ? `✍️ ${typers.join(', ')} typing…`
+      : (is1to1 ? `${fmtStatus(peerPres, showLastSeenPref() && canSeePeer)}${streak > 1 ? ` • 🔥 ${streak}d streak` : ''}` : `${(meta.members || []).length} members`);
+    const isMuted = !isBotChat && !!meta.mutedBy?.[me.uid];
+    const isArch = !isBotChat && !!meta.archivedBy?.[me.uid];
+    const inVault = !isBotChat && getVaultChatIds().includes(cid);
+    const headerPhoto = isBotChat ? '' : (meta.isGroup ? (meta.groupIcon || '') : (profilePhotoOf(peerUserDoc) || safeMedia(meta.memberPhotos?.[peerUid]) || ''));
 
-  const openForwardModal = payload => {
-    const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `<div class="mbox"><div class="mhead"><span>↪ Forward to...</span><button id="fcl">✕</button></div><div class="mbody" id="flist">Loading...</div></div>`;
-    document.body.appendChild(modal);
-    modal.querySelector('#fcl').onclick = () => modal.remove();
-    modal.onclick = e => { if (e.target === modal) modal.remove(); };
-    db.collection('chats').where('members', 'array-contains', me.uid).limit(50).get().then(snap => {
-      const flist = document.getElementById('flist');
-      const docs = snap.docs.filter(d => d.id !== cid);
-      if (!docs.length) { flist.innerHTML = '<div class="empty">No other chats</div>'; return; }
-      flist.innerHTML = docs.map(d => { const x = d.data(), title = chatTitle({ id: d.id, ...x }); return `<div class="row frow" data-cid="${esc(d.id)}"><div class="av">${esc((title || '?')[0]?.toUpperCase() || '?')}</div><div class="mid"><div class="t">${esc(title)}</div></div></div>`; }).join('');
-      flist.querySelectorAll('.frow').forEach(r => {
-        r.onclick = async () => {
-          const targetCid = r.dataset.cid, FV = firebase.firestore.FieldValue;
-          await db.collection('chats').doc(targetCid).collection('messages').add({
-            senderId: me.uid, senderName: myName(), text: payload.text || null, image: payload.image || null,
-            forwardedFrom: payload.fromName || 'User', reactions: {}, hiddenFor: [], edited: false, deleted: false,
-            deliveredTo: [me.uid], seenBy: [me.uid], createdAt: FV.serverTimestamp()
-          });
-          await db.collection('chats').doc(targetCid).set({ lastMessage: `↪ ${payload.text || '📷 Photo'}`, lastSender: me.uid, updatedAt: FV.serverTimestamp() }, { merge: true });
-          modal.remove(); toast('Forwarded');
-        };
-      });
+    hdr.innerHTML = `
+      <header>
+        <button id="bk">←</button>
+        <div class="hav ${isBotChat ? 'botav' : ''}" id="chatav" style="${is1to1 ? 'cursor:pointer' : ''}">${avHtml(headerPhoto, dispTitle, meta.isGroup, isBotChat)}</div>
+        <div class="hinfo" id="chatinfo" style="${is1to1 ? 'cursor:pointer' : ''}"><span>${esc(dispTitle)}</span>${sub ? `<span class="hsub">${esc(sub)}</span>` : ''}</div>
+        ${is1to1 ? `<button id="acall" title="Audio Call">📞</button><button id="vcall" title="Video Call">📹</button>` : ''}
+        <button id="csrh" title="Search">🔍</button>
+        <button id="cmore" title="More">⋮</button>
+        <div class="menu top" id="cmenu" style="display:none">
+          ${isBotChat ? `<div id="aiclr">🧹 Clear AI History</div>` : `
+            ${is1to1 ? `<div id="cprof">👤 View Profile</div>` : ''}
+            <div id="cnick">🏷️ Set Chat Nickname</div>
+            <div id="cfolder">📁 Add / Remove Folder</div>
+            <div id="cvault">${inVault ? '🔓 Remove from Secret Vault' : '🔒 Hide in Secret Vault'}</div>
+            <div id="cgal">🖼️ Shared Photos</div>
+            <div id="cpoll">📊 Create Poll / Quiz</div>
+            <div id="cwp">🎨 Chat Wallpaper</div>
+            <div id="cdis">⏱ Disappearing: ${meta.disappearHours ? meta.disappearHours + 'h' : 'Off'}</div>
+            <div id="cmute">${isMuted ? '🔔 Unmute' : '🔇 Mute'}</div>
+            <div id="carch">${isArch ? '📤 Unarchive' : '📦 Archive'}</div>
+            ${meta.isGroup ? `<div id="ginfo">👥 Group Info</div>` : `<div id="blk">${myBlocked().includes(peerUid) ? '✅ Unblock User' : '🚫 Block User'}</div>`}
+            <div id="exp">📥 Export Chat (.txt)</div>
+            <div id="clr">🧹 Clear Chat</div>
+            <div id="delchat" style="color:#ef4444">🗑️ Delete Chat</div>
+          `}
+        </div>
+      </header>`;
+
+    document.getElementById('bk').onclick = () => home('chats', false);
+    if (is1to1) {
+      document.getElementById('chatav').onclick = () => showPublicProfile(peerUid, dispTitle);
+      document.getElementById('chatinfo').onclick = () => showPublicProfile(peerUid, dispTitle);
+      document.getElementById('acall').onclick = () => startCall(peerUid, dispTitle, false);
+      document.getElementById('vcall').onclick = () => startCall(peerUid, dispTitle, true);
+    }
+    document.getElementById('csrh').onclick = () => openChatSearchModal(msgs, id => {
+      const el = $ms.querySelector(`[data-id="${CSS.escape(id)}"]`);
+      if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('hi'); setTimeout(() => el.classList.remove('hi'), 2200); }
     });
-  };
+    const cm = document.getElementById('cmenu');
+    document.getElementById('cmore').onclick = e => { e.stopPropagation(); cm.style.display = cm.style.display === 'none' ? 'block' : 'none'; };
+    const closeCm = () => { cm.style.display = 'none'; };
+    document.addEventListener('click', closeCm); addSub(() => document.removeEventListener('click', closeCm));
 
-  function openGroupInfoModal() {
-    const modal = document.createElement('div'); modal.className = 'modal';
-    const renderG = () => {
-      const members = chatMeta.members || [], names = chatMeta.memberNames || {}, admins = chatMeta.admins || [], amAdmin = admins.includes(me.uid);
-      modal.innerHTML = `
-        <div class="mbox">
-          <div class="mhead"><span>👥 Group Info (${members.length})</span><button id="gicl">✕</button></div>
-          <div class="mbody">
-            <div style="text-align:center;margin-bottom:10px">
-              <div class="pav" id="grpav" style="width:74px;height:74px;font-size:28px;margin:0 auto 8px">${avHtml(safeMedia(chatMeta.photo), displayPeerTitle(), true)}</div>
-              ${amAdmin ? `<button type="button" class="btn sm sec" id="grpphbtn" style="padding:5px 12px;font-size:12px">📷 Change Group Photo</button><input type="file" id="grpfi" accept="image/*" hidden>` : ''}
-            </div>
-            ${amAdmin ? `<div class="addrow" style="margin-bottom:10px"><input type="text" id="gnmedit" value="${esc(chatMeta.name || '')}" placeholder="Group Name"><button class="btn sm" id="gnmsave">Save</button></div><div class="addrow" style="margin-bottom:12px"><input type="text" id="gaddun" placeholder="Add member username" autocapitalize="off"><button class="btn sm" id="gaddbtn">Add</button></div>` : `<div style="font-weight:700;font-size:16px;margin-bottom:10px">${esc(chatMeta.name || 'Group')}</div>`}
-            <div class="hint"><b>Members:</b></div>
-            ${members.map(uid => `<div class="mrow"><div><b>${esc(names[uid] || uid)}</b> ${admins.includes(uid) ? '<span class="aibadge">ADMIN</span>' : ''}</div>${(amAdmin && uid !== me.uid) ? `<div style="display:flex;gap:6px"><button class="btn sm sec gadm" data-u="${esc(uid)}" style="padding:4px 8px;font-size:11px">${admins.includes(uid) ? 'Demote' : 'Admin'}</button><button class="btn sm danger grm" data-u="${esc(uid)}" style="padding:4px 8px;font-size:11px">Remove</button></div>` : ''}</div>`).join('')}
-          </div>
-        </div>`;
-      modal.querySelector('#gicl').onclick = () => modal.remove();
-      modal.onclick = e => { if (e.target === modal) modal.remove(); };
-      if (amAdmin) {
-        const grpphbtn = modal.querySelector('#grpphbtn'), grpfi = modal.querySelector('#grpfi');
-        if (grpphbtn && grpfi) {
-          grpphbtn.onclick = () => grpfi.click();
-          grpfi.onchange = async e => {
-            const f = e.target.files?.[0]; if (!f) return;
-            try {
-              const comp = await compressProfilePhoto(f, 512, 0.72);
-              const saved = await uploadProfilePhoto(comp);
-              const safeGrpPh = safeChatPhotoField(saved);
-              await db.collection('chats').doc(cid).set({ photo: safeGrpPh }, { merge: true });
-              chatMeta.photo = safeGrpPh;
-              updateChatHeaderPhoto();
-              toast('Group photo updated');
-              renderG();
-            } catch (err) { toast(err.message); }
-            e.target.value = '';
-          };
+    if (isBotChat) {
+      document.getElementById('aiclr').onclick = () => { saveAiHistory(me.uid, []); msgs = []; renderMsgs(); toast('AI chat cleared'); };
+    } else {
+      if (is1to1) document.getElementById('cprof').onclick = () => showPublicProfile(peerUid, dispTitle);
+      document.getElementById('cnick').onclick = () => {
+        const nextNick = prompt('Custom nickname for this chat (leave empty to reset):', getChatNick(cid));
+        if (nextNick === null) return;
+        setChatNick(cid, nextNick);
+        renderHeader();
+        toast('Nickname updated');
+      };
+      document.getElementById('cfolder').onclick = () => {
+        const folders = getCustomFolders();
+        if (!folders.length) {
+          const fname = prompt('No custom folders yet. Enter new folder name:');
+          if (!fname || !fname.trim()) return;
+          const clean = fname.trim().slice(0, 18);
+          saveCustomFolders([clean]);
+          saveFolderChatIds(clean, [cid]);
+          toast(`📁 Added to "${clean}"`);
+          return;
         }
-        modal.querySelector('#gnmsave').onclick = async () => { const nn = modal.querySelector('#gnmedit').value.trim(); if (!nn) return; await db.collection('chats').doc(cid).update({ name: nn }); chatMeta.name = nn; document.getElementById('htitle').textContent = nn; toast('Group name updated'); };
-        modal.querySelector('#gaddbtn').onclick = async () => {
-          try {
-            const u = await lookup(modal.querySelector('#gaddun').value);
-            if (u.isBot) return toast('AI bot cannot be added to group');
-            let uph = safeChatPhotoField(u.photo || '');
-            if (!uph) { try { const us = await db.collection('users').doc(u.uid).get(); if (us.exists) uph = safeChatPhotoField(profilePhotoOf(us.data())); } catch (ex) {} }
-            await db.collection('chats').doc(cid).set({ members: firebase.firestore.FieldValue.arrayUnion(u.uid), memberNames: { [u.uid]: u.name }, memberPhotos: { [u.uid]: uph } }, { merge: true });
-            chatMeta.members = [...new Set([...(chatMeta.members || []), u.uid])]; chatMeta.memberNames = { ...(chatMeta.memberNames || {}), [u.uid]: u.name }; chatMeta.memberPhotos = { ...(chatMeta.memberPhotos || {}), [u.uid]: uph };
-            renderG(); toast('Member added');
-          } catch (ex) { toast(ex.message); }
+        const modal = document.createElement('div'); modal.className = 'modal';
+        modal.innerHTML = `
+          <div class="mbox" style="max-width:360px">
+            <div class="mhead"><span>📁 Assign Chat to Folders</span><button id="cfcl">✕</button></div>
+            <div class="mbody">
+              ${folders.map(f => {
+                const checked = getFolderChatIds(f).includes(cid);
+                return `<label class="togrow"><span>📁 ${esc(f)}</span><input type="checkbox" class="cfchk" value="${esc(f)}" ${checked ? 'checked' : ''}></label>`;
+              }).join('')}
+              <button class="btn sm" id="cfsave" style="width:100%;margin-top:10px">Save Folders</button>
+            </div>
+          </div>`;
+        document.body.appendChild(modal);
+        modal.querySelector('#cfcl').onclick = () => modal.remove();
+        modal.onclick = e => { if (e.target === modal) modal.remove(); };
+        modal.querySelector('#cfsave').onclick = () => {
+          modal.querySelectorAll('.cfchk').forEach(chk => {
+            const fname = chk.value;
+            const cur = getFolderChatIds(fname);
+            if (chk.checked) saveFolderChatIds(fname, [...cur, cid]);
+            else saveFolderChatIds(fname, cur.filter(x => x !== cid));
+          });
+          modal.remove();
+          toast('Folders updated');
         };
-        modal.querySelectorAll('.gadm').forEach(b => b.onclick = async () => {
-          const uid = b.dataset.u, FV = firebase.firestore.FieldValue, isA = (chatMeta.admins || []).includes(uid);
-          await db.collection('chats').doc(cid).update({ admins: isA ? FV.arrayRemove(uid) : FV.arrayUnion(uid) });
-          chatMeta.admins = isA ? (chatMeta.admins || []).filter(x => x !== uid) : [...(chatMeta.admins || []), uid]; renderG();
-        });
-        modal.querySelectorAll('.grm').forEach(b => b.onclick = async () => {
-          const uid = b.dataset.u;
-          await db.collection('chats').doc(cid).update({ members: firebase.firestore.FieldValue.arrayRemove(uid) });
-          chatMeta.members = (chatMeta.members || []).filter(x => x !== uid); renderG();
-        });
-      }
-    };
-    document.body.appendChild(modal); renderG();
-  }
-
-  if (!isAiBot) {
-    document.getElementById('cm_dis').onclick = () => {
-      hideCm();
-      const modal = document.createElement('div'); modal.className = 'modal';
-      modal.innerHTML = `<div class="mbox"><div class="mhead"><span>⏳ Disappearing Messages</span><button id="dcl">✕</button></div><div class="mbody"><select id="dissel"><option value="0" ${(chatMeta.disappearHours || 0) === 0 ? 'selected' : ''}>Off</option><option value="24" ${chatMeta.disappearHours === 24 ? 'selected' : ''}>24 Hours</option><option value="168" ${chatMeta.disappearHours === 168 ? 'selected' : ''}>7 Days</option></select><button class="btn" id="dissave">Save</button></div></div>`;
-      document.body.appendChild(modal);
-      modal.querySelector('#dcl').onclick = () => modal.remove();
-      modal.onclick = e => { if (e.target === modal) modal.remove(); };
-      modal.querySelector('#dissave').onclick = async () => { const h = parseInt(modal.querySelector('#dissel').value, 10) || 0; await db.collection('chats').doc(cid).set({ disappearHours: h }, { merge: true }); chatMeta.disappearHours = h; modal.remove(); toast('Updated'); };
-    };
-  }
-
-  document.getElementById('cm_wp').onclick = () => {
-    hideCm();
-    const curWp = chatMeta.wallpaper || '', modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `
-      <div class="mbox"><div class="mhead"><span>🖼 Chat Wallpaper</span><button id="wcl">✕</button></div><div class="mbody">
-        <div class="hint"><b>Solid Colors:</b></div>
-        <div class="swatches">${WALLPAPER_COLORS.map(col => `<div class="swatch ${curWp === col ? 'on' : ''}" data-c="${esc(col)}" style="background:${esc(col)}"></div>`).join('')}</div>
-        <button class="btn sec" id="wpimgbtn" style="margin-bottom:8px">📷 Choose Custom Image</button><input type="file" id="wpfi" accept="image/*" hidden>
-        <button class="btn danger" id="wpclr">Reset Wallpaper</button>
-      </div></div>`;
-    document.body.appendChild(modal);
-    modal.querySelector('#wcl').onclick = () => modal.remove();
-    modal.onclick = e => { if (e.target === modal) modal.remove(); };
-    const saveWp = async val => {
-      if (isAiBot) { chatMeta.wallpaper = val; localStorage.setItem(`amar_ai_wp_${me.uid}`, val); applyWp(); modal.remove(); return; }
-      await db.collection('chats').doc(cid).set({ wallpaper: val }, { merge: true }); chatMeta.wallpaper = val; applyWp(); modal.remove();
-    };
-    modal.querySelectorAll('.swatch').forEach(s => s.onclick = () => saveWp(s.dataset.c));
-    modal.querySelector('#wpimgbtn').onclick = () => modal.querySelector('#wpfi').click();
-    modal.querySelector('#wpfi').onchange = async e => { const f = e.target.files?.[0]; if (!f) return; try { const sh = await shrink(f, 720, 0.65); await saveWp(sh.dataUrl); } catch (ex) { toast(ex.message); } };
-    modal.querySelector('#wpclr').onclick = () => saveWp('');
-  };
-
-  if (!isAiBot) {
-    document.getElementById('cm_mute').onclick = async () => { hideCm(); const next = !chatMeta.mutedBy?.[me.uid]; await db.collection('chats').doc(cid).set({ mutedBy: { [me.uid]: next } }, { merge: true }); chatMeta.mutedBy = { ...(chatMeta.mutedBy || {}), [me.uid]: next }; toast(next ? 'Muted' : 'Unmuted'); };
-    document.getElementById('cm_arch').onclick = async () => { hideCm(); const next = !chatMeta.archivedBy?.[me.uid]; await db.collection('chats').doc(cid).set({ archivedBy: { [me.uid]: next } }, { merge: true }); toast(next ? 'Archived' : 'Unarchived'); if (next) exitChat(); };
-  }
-
-  document.getElementById('cm_clr').onclick = async () => {
-    hideCm(); if (!confirm('Clear messages in this chat?')) return;
-    if (isAiBot) { saveAiHistory(me.uid, []); allMsgs = []; renderedIds.clear(); lastDayStr = ''; $msgs.innerHTML = ''; return; }
-    const snap = await db.collection('chats').doc(cid).collection('messages').limit(100).get();
-    for (const d of snap.docs) {
-      const x = d.data();
-      if (x.senderId === me.uid) await d.ref.update({ deleted: true, text: null, image: null, audio: null, file: null });
-      else await d.ref.update({ hiddenFor: firebase.firestore.FieldValue.arrayUnion(me.uid) });
+      };
+      document.getElementById('cvault').onclick = () => {
+        const curV = getVaultChatIds();
+        if (inVault) {
+          saveVaultChatIds(curV.filter(x => x !== cid));
+          toast('Removed from Secret Vault');
+        } else {
+          if (!localStorage.getItem(vaultPinKey())) {
+            const p = prompt('Set a 4-6 digit Vault PIN first:');
+            if (!p || !/^\d{4,6}$/.test(p)) return toast('4-6 digit PIN required');
+            localStorage.setItem(vaultPinKey(), p);
+          }
+          saveVaultChatIds([...curV, cid]);
+          toast('🔒 Moved to Secret Vault');
+          home('chats', false);
+        }
+        renderHeader();
+      };
+      document.getElementById('cgal').onclick = () => openGalleryModal(msgs);
+      document.getElementById('cpoll').onclick = () => openPollModal(cid, meta);
+      document.getElementById('cwp').onclick = () => openWallpaperModal(cid, meta.wallpaper?.[me.uid] || '');
+      document.getElementById('cdis').onclick = async () => {
+        const cycle = [0, 24, 168], next = cycle[(cycle.indexOf(meta.disappearHours || 0) + 1) % cycle.length];
+        await cref.set({ disappearHours: next }, { merge: true });
+        toast(next ? `Disappearing: ${next}h` : 'Disappearing Off');
+      };
+      document.getElementById('cmute').onclick = async () => { await cref.set({ mutedBy: { [me.uid]: !isMuted } }, { merge: true }); };
+      document.getElementById('carch').onclick = async () => { await cref.set({ archivedBy: { [me.uid]: !isArch } }, { merge: true }); home('chats', false); };
+      if (meta.isGroup) document.getElementById('ginfo').onclick = () => groupSettings(cid, meta);
+      else document.getElementById('blk').onclick = async () => {
+        const currently = myBlocked().includes(peerUid), FV = firebase.firestore.FieldValue;
+        await privRef().set({ blocked: currently ? FV.arrayRemove(peerUid) : FV.arrayUnion(peerUid) }, { merge: true });
+        profile.blocked = currently ? myBlocked().filter(x => x !== peerUid) : [...new Set([...myBlocked(), peerUid])];
+        renderBottom(); renderHeader();
+      };
+      document.getElementById('exp').onclick = () => {
+        const lines = msgs.filter(m => !m.deleted).map(m => `[${new Date(tsMs(m.createdAt) || m.createdAtMs || Date.now()).toLocaleString()}] ${m.senderName}: ${m.text || (m.file ? `[File: ${m.file.name}]` : m.image ? '[Photo]' : m.audio ? '[Voice]' : '')}`);
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' })); a.download = `${dispTitle.replace(/[^a-z0-9_-]/gi, '_')}.txt`; a.click();
+      };
+      document.getElementById('clr').onclick = async () => {
+        if (!confirm('Clear chat history for you?')) return;
+        await cref.set({ clearedAt: { [me.uid]: firebase.firestore.FieldValue.serverTimestamp() } }, { merge: true });
+        msgs = []; renderMsgs();
+      };
+      document.getElementById('delchat').onclick = async () => {
+        if (!confirm('Delete this chat from your list?')) return;
+        const FV = firebase.firestore.FieldValue;
+        await cref.set({
+          deletedAt: { [me.uid]: FV.serverTimestamp() },
+          clearedAt: { [me.uid]: FV.serverTimestamp() },
+          unread: { [me.uid]: 0 }
+        }, { merge: true });
+        home('chats', false);
+      };
     }
   };
-  if (!isGroup && !isAiBot && peerUid) {
-    document.getElementById('cm_blk').onclick = async () => {
-      hideCm(); if (!confirm(`Block ${displayPeerTitle()}?`)) return;
-      await privRef().set({ blocked: firebase.firestore.FieldValue.arrayUnion(peerUid) }, { merge: true });
-      profile.blocked = [...new Set([...myBlocked(), peerUid])]; toast('Blocked'); exitChat();
-    };
-  }
-  const cmLv = document.getElementById('cm_lv');
-  if (cmLv) cmLv.onclick = async () => { hideCm(); if (!confirm('Leave this group?')) return; await db.collection('chats').doc(cid).update({ members: firebase.firestore.FieldValue.arrayRemove(me.uid) }); exitChat(); };
-  const cmGi = document.getElementById('cm_ginfo');
-  if (cmGi) cmGi.onclick = () => { hideCm(); openGroupInfoModal(); };
 
   const renderPinBar = () => {
-    const pb = document.getElementById('pinbar'), pt = document.getElementById('pintxt'), pu = document.getElementById('pinunpin'), pi = document.getElementById('pinicon');
-    const pinnedMsg = allMsgs.find(m => m.id === chatMeta.pinnedMsgId && !m.deleted);
-    if (!pinnedMsg) { pb.style.display = 'none'; return; }
-    const isRem = String(pinnedMsg.text || '').startsWith('⏰ Reminder:');
-    pi.textContent = isRem ? '⏰' : '📌';
-    pt.textContent = pinnedMsg.text || (pinnedMsg.image ? '📷 Photo' : pinnedMsg.audio ? '🎤 Voice' : 'Pinned message');
-    pb.style.display = 'flex';
-    pt.onclick = () => { const el = $msgs.querySelector(`.b[data-id="${pinnedMsg.id}"]`); if (el) { el.classList.add('hi'); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => el.classList.remove('hi'), 1600); } };
-    pu.onclick = async e => { e.stopPropagation(); if (isAiBot) return; await db.collection('chats').doc(cid).set({ pinnedMsgId: null }, { merge: true }); };
+    const slot = document.getElementById('pinslot');
+    if (!slot) return;
+    const pm = !isBotChat && meta.pinnedMsg;
+    if (!pm || !pm.id) { slot.innerHTML = ''; return; }
+    slot.innerHTML = `<div class="pinbar" id="pbar"><span>📌</span><span class="ptxt"><b>${esc(pm.senderName || '')}:</b> ${esc(pm.preview || '')}</span><button id="punpin" style="background:none;border:0;cursor:pointer;font-size:14px">✕</button></div>`;
+    document.getElementById('pbar').onclick = e => {
+      if (e.target.id === 'punpin') return;
+      const el = $ms.querySelector(`[data-id="${CSS.escape(pm.id)}"]`);
+      if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('hi'); setTimeout(() => el.classList.remove('hi'), 2200); }
+    };
+    document.getElementById('punpin').onclick = async e => { e.stopPropagation(); await cref.update({ pinnedMsg: firebase.firestore.FieldValue.delete() }); };
   };
 
-  function toggleAudioSpeed(btn) {
-    const audio = btn.parentElement?.querySelector('audio'); if (!audio) return;
-    const next = audio.playbackRate === 1 ? 1.5 : (audio.playbackRate === 1.5 ? 2 : 1);
-    audio.playbackRate = next; btn.textContent = `${next}x`;
-  }
-  function fmtDur(sec) { const s = Math.max(0, Math.round(Number(sec) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+  const applyWallpaper = () => {
+    const wp = !isBotChat ? (meta.wallpaper?.[me.uid] || '') : '';
+    if (!wp) { $ms.style.backgroundImage = ''; $ms.style.backgroundColor = ''; }
+    else if (wp.startsWith('#')) { $ms.style.backgroundImage = ''; $ms.style.backgroundColor = wp; }
+    else if (safeMedia(wp)) { $ms.style.backgroundImage = `url("${safeMedia(wp)}")`; }
+  };
 
-  function renderBubbleHtml(m) {
-    const isMe = m.senderId === me.uid, isBotM = !!m.isBot, ms = tsMs(m.createdAt) || m.createdAtMs || Date.now();
-    const tm = `${String(new Date(ms).getHours()).padStart(2, '0')}:${String(new Date(ms).getMinutes()).padStart(2, '0')}`;
-    const isStarred = myStarred().some(s => s.id === m.id), isPinned = chatMeta.pinnedMsgId === m.id, isSel = selectedMsgIds.has(m.id);
+  const tickHtml = m => {
+    if (isBotChat || m.senderId !== me.uid || m.deleted) return '';
+    if (m.pendingOffline) return `<span class="tick" title="Queued offline">🕒</span>`;
+    const otherMembers = (meta.members || []).filter(u => u !== me.uid);
+    const seenByOthers = otherMembers.some(u => (m.seenBy || []).includes(u));
+    if (seenByOthers) return `<span class="tick seen">✓✓</span>`;
+    const peerDelivMs = otherMembers.map(u => meta.deliveredBy?.[u] || 0);
+    const msgMs = tsMs(m.createdAt) || m.createdAtMs || 0;
+    const delivered = (m.deliveredTo || []).some(u => u !== me.uid) || (msgMs > 0 && peerDelivMs.some(t => t >= msgMs));
+    return delivered ? `<span class="tick">✓✓</span>` : `<span class="tick">✓</span>`;
+  };
 
-    if (m.deleted) {
-      return `<div class="b ${isMe ? 'me' : ''} ${isSel ? 'selected' : ''}" data-id="${esc(m.id)}"><span class="del">🚫 Message deleted</span><span class="tm">${esc(tm)}</span></div>`;
+  const renderMsgs = () => {
+    const wasBottom = nearBottom();
+    const starredIds = new Set(myStarred().map(s => s.id));
+    const loadOldHtml = (!isBotChat && msgs.length >= msgLimit) ? `<button class="loadoldbtn" id="loadold">⬆️ Load older messages</button>` : '';
+    const outboxForChat = getOutbox().filter(x => x.chatId === cid).map(x => ({
+      id: x.id, senderId: me.uid, senderName: myName(),
+      text: x.payload?.text || null, image: x.payload?.image || null,
+      audio: x.payload?.audio || null, file: x.payload?.file || null,
+      createdAtMs: x.createdAtMs, pendingOffline: true
+    }));
+
+    const combined = [...msgs, ...outboxForChat];
+    const items = [];
+    let lastDay = '';
+    for (const m of combined) {
+      if ((m.hiddenFor || []).includes(me.uid)) continue;
+      if (m.expiresAt && m.expiresAt < Date.now()) {
+        if (!isBotChat && cref && m.id && !m.pendingOffline && (m.senderId === me.uid || (meta.members || []).includes(me.uid))) {
+          cref.collection('messages').doc(m.id).delete().catch(() => {});
+        }
+        continue;
+      }
+      const ms = tsMs(m.createdAt) || m.createdAtMs;
+      if (ms) { const dl = dayLabel(ms); if (dl !== lastDay) { lastDay = dl; items.push(`<div class="daysep"><span>${esc(dl)}</span></div>`); } }
+
+      const mine = m.senderId === me.uid, isBotMsg = m.senderId === AI_BOT_ID, d = m.createdAt?.toDate?.() || (m.createdAtMs ? new Date(m.createdAtMs) : null);
+      const tm = d ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '';
+      const img = safeMedia(m.image), aud = safeMedia(m.audio), fileObj = m.file && safeMedia(m.file.dataUrl) ? m.file : null;
+      const isStarred = starredIds.has(m.id);
+      const isOpenedOnce = m.viewOnce && Array.isArray(m.viewedByOnce) && m.viewedByOnce.includes(me.uid);
+
+      const rxEntries = Object.entries(m.reactions || {}).filter(([, arr]) => Array.isArray(arr) && arr.length);
+      const rxHtml = rxEntries.length ? `<div class="reacts">${rxEntries.map(([em, arr]) => `<span class="rpill">${esc(em)} ${arr.length}</span>`).join('')}</div>` : '';
+
+      let pollHtml = '';
+      if (m.poll && Array.isArray(m.poll.options)) {
+        const votesMap = m.poll.votes || {}, totalVotes = Object.values(votesMap).reduce((a, b) => a + (Array.isArray(b) ? b.length : 0), 0);
+        const isQuiz = !!m.poll.isQuiz;
+        const userVotedAny = Object.values(votesMap).some(arr => Array.isArray(arr) && arr.includes(me.uid));
+        pollHtml = `<div class="pollbox"><b>${isQuiz ? '🎯 Quiz:' : '📊'} ${esc(m.poll.question)}</b>${m.poll.options.map((opt, idx) => {
+          const arr = Array.isArray(votesMap[idx]) ? votesMap[idx] : [], voted = arr.includes(me.uid);
+          const isRight = isQuiz && userVotedAny && idx === m.poll.correctIndex;
+          return `<div class="pollopt ${voted ? 'voted' : ''} ${isRight ? 'quizcorrect' : ''}" data-mid="${esc(m.id)}" data-idx="${idx}"><span>${esc(opt)} ${isRight ? '✅' : ''}</span><span>${arr.length}${totalVotes ? ` (${Math.round(arr.length * 100 / totalVotes)}%)` : ''}</span></div>`;
+        }).join('')}</div>`;
+      }
+
+      let mediaBodyHtml = '';
+      if (m.deleted) {
+        mediaBodyHtml = `<span class="del">🚫 Message deleted</span>`;
+      } else if (m.sticker) {
+        mediaBodyHtml = `<div class="stickermsg">${esc(m.sticker)}</div>`;
+      } else if (m.viewOnce) {
+        if (mine) mediaBodyHtml = `<div class="viewonce opened">👁 View-once media sent</div>`;
+        else if (isOpenedOnce) mediaBodyHtml = `<div class="viewonce opened">👁 Opened (Self-destructed)</div>`;
+        else mediaBodyHtml = `<div class="viewonce openonce" data-mid="${esc(m.id)}"><span>👁</span><span>Tap to view once (Self-destructs)</span></div>`;
+      } else {
+        if (img) mediaBodyHtml += `<div class="photo-attachment"><img class="zoomimg" src="${esc(img)}" alt=""><a class="media-download" href="${esc(img)}" download="amar-chat-photo-${esc(m.id || 'image')}.jpg" title="Download photo">⬇ Download</a></div>`;
+        if (aud) mediaBodyHtml += `<div class="mediarow"><audio controls preload="metadata" src="${esc(aud)}"></audio>${m.audioDuration ? `<span class="durbadge">${Math.floor(m.audioDuration / 60)}:${String(m.audioDuration % 60).padStart(2, '0')}</span>` : ''}<button type="button" class="spdbtn">1x</button><a class="media-download audio-download" href="${esc(aud)}" download="voice-message-${esc(m.id || 'audio')}.${(m.audioMime || '').includes('mp4') ? 'mp4' : (m.audioMime || '').includes('ogg') ? 'ogg' : 'webm'}" title="Download voice">⬇</a></div>`;
+        if (fileObj) mediaBodyHtml += `<a class="filecard" href="${esc(safeMedia(fileObj.dataUrl))}" download="${esc(fileObj.name || 'document')}"><div class="ficon">📄</div><div class="fmeta"><div class="fname">${esc(fileObj.name || 'Document')}</div><div class="fsize">${esc(fmtBytes(fileObj.size || 0))} • Tap to download</div></div></a>`;
+        if (m.text) mediaBodyHtml += `<span>${formatMessageBodyHtml(m.text, isBotMsg)}</span>${buildLinkPreviewHtml(m.text)}`;
+        if (pollHtml) mediaBodyHtml += pollHtml;
+      }
+
+      const spamWarn = (!mine && !isBotMsg && m.text && /(win\s*prize|lottery|free\s*iphone|bank\s*otp|verify\s*password|click\s*urgent)/i.test(m.text))
+        ? `<div class="warnpill">⚠️ Safety Alert: Suspicious link/request detected. Never share OTP or passwords!</div>` : '';
+
+      const actBtns = m.deleted ? `<span class="delme">Delete for me</span>` : `
+        ${!isBotChat ? REACTIONS.map(r => `<span class="rx" data-r="${r}">${r}</span>`).join('') : ''}
+        <span class="rep">${esc(tr('replyBtn'))}</span>
+        ${m.text ? `<span class="trbtn">🌐 Translate</span>` : ''}
+        ${m.text ? `<span class="rembtn">⏰ Remind</span>` : ''}
+        ${!m.viewOnce ? `<span class="fwd">${esc(tr('forwardBtn'))}</span>` : ''}
+        ${m.text ? `<span class="cp">${esc(tr('copyBtn'))}</span>` : ''}
+        ${!isBotChat ? `<span class="star">${isStarred ? esc(tr('unstarBtn')) : esc(tr('starBtn'))}</span>` : ''}
+        ${!isBotChat ? `<span class="pin">${meta.pinnedMsg?.id === m.id ? esc(tr('unpinBtn')) : esc(tr('pinBtn'))}</span>` : ''}
+        <span class="sel">${esc(tr('selectBtn'))}</span>
+        ${mine && m.text && !isBotChat ? `<span class="edbtn">${esc(tr('editBtn'))}</span>` : ''}
+        ${mine ? `<span class="delall">${esc(tr('deleteBtn'))}</span>` : `<span class="delme">Delete for me</span>`}`;
+
+      items.push(`
+        <div class="b ${mine ? 'me' : ''} ${isBotMsg ? 'botmsg' : ''} ${m.silent ? 'silentmsg' : ''} ${openMenuMsgId === m.id ? 'open' : ''} ${selectedIds.has(m.id) ? 'selected' : ''}" data-id="${esc(m.id)}">
+          ${!mine && (meta.isGroup || isBotMsg) ? `<div class="n" data-uid="${esc(m.senderId)}">${esc(m.senderName || 'User')}</div>` : ''}
+          ${m.forwarded ? `<div class="fwd">↪️ Forwarded</div>` : ''}
+          ${m.replyTo ? `<div class="qbox"><b>${esc(m.replyTo.senderName || '')}</b>${esc(m.replyTo.preview || '')}</div>` : ''}
+          ${mediaBodyHtml}
+          ${spamWarn}
+          ${m.edited && !m.deleted ? `<span class="ed">(edited)</span>` : ''}
+          ${isStarred ? `<span class="ed">⭐</span>` : ''}
+          ${m.silent ? `<span class="ed" title="Sent silently">🤫</span>` : ''}
+          ${m.expiresAt ? `<span class="ed" title="Self-destructing">🔥</span>` : ''}
+          <span class="tm">${tm}${tickHtml(m)}</span>
+          ${rxHtml}
+          <div class="act">${actBtns}</div>
+        </div>`);
     }
 
-    let ticks = '';
-    if (isMe && !isBotM) {
-      const seenList = Array.isArray(m.seenBy) ? m.seenBy : [], delivList = Array.isArray(m.deliveredTo) ? m.deliveredTo : [];
-      const seenOther = isGroup ? seenList.some(u => u !== me.uid) : !!(peerUid && seenList.includes(peerUid));
-      const delivOther = isGroup ? delivList.some(u => u !== me.uid) : !!(peerUid && delivList.includes(peerUid));
-      ticks = seenOther ? '<span class="tick seen">✓✓</span>' : delivOther ? '<span class="tick">✓✓</span>' : '<span class="tick">✓</span>';
-    }
+    $ms.innerHTML = items.length ? (loadOldHtml + items.join('')) : `<div class="empty">${isBotChat ? '👋 Say Hi to Amar AI!' : 'No messages yet. Say Hi!'}</div>`;
 
-    const senderHeader = isGroup && !isMe ? `<div class="n">${esc(m.senderName || 'Member')}</div>` : isBotM ? `<div class="n" style="color:#7c3aed">🤖 ${esc(AI_BOT_NAME)}</div>` : '';
-    const fwdHtml = m.forwardedFrom ? `<div class="fwd">↪ Forwarded from ${esc(m.forwardedFrom)}</div>` : '';
-    const qHtml = m.replyTo ? `<div class="qbox"><b>${esc(m.replyTo.senderName || 'User')}</b>${esc(m.replyTo.preview || '')}</div>` : '';
-
-    let bodyHtml = '';
-    if (m.viewOnce && !isMe) {
-      const opened = Array.isArray(m.viewedByOnce) && m.viewedByOnce.includes(me.uid);
-      bodyHtml = opened ? `<div class="viewonce opened">👁 Opened</div>` : `<div class="viewonce vo-open" data-id="${esc(m.id)}">👁 Tap to view once</div>`;
-    } else {
-      if (m.sticker) bodyHtml += `<div class="stickermsg">${esc(m.sticker)}</div>`;
-      const safeImg = safeMedia(m.image);
-      if (safeImg) {
-        const imgUrl = esc(safeImg);
-        const dlName = `amar-chat-photo-${String(m.id || 'image').replace(/[^a-z0-9_-]/gi, '')}.jpg`;
-        bodyHtml += `<div class="photo-attachment"><img class="zoomimg" src="${imgUrl}" alt="" loading="lazy" decoding="async"><a class="media-download" href="${imgUrl}" download="${esc(dlName)}" target="_blank" rel="noopener noreferrer">⬇ Download</a></div>`;
-      }
-      const safeAud = safeMedia(m.audio);
-      if (safeAud) {
-        const durBadge = m.audioDuration ? `<span class="durbadge">${esc(fmtDur(m.audioDuration))}</span>` : '';
-        const audUrl = esc(safeAud);
-        const audExt = /mp4|m4a/i.test(m.audioMime || '') ? 'm4a' : /ogg/i.test(m.audioMime || '') ? 'ogg' : 'webm';
-        const audName = `amar-chat-voice-${String(m.id || 'audio').replace(/[^a-z0-9_-]/gi, '')}.${audExt}`;
-        bodyHtml += `<div class="mediarow"><audio controls preload="metadata" src="${audUrl}"></audio>${durBadge}<button type="button" class="spdbtn spd-btn">1x</button><a class="media-download audio-download" href="${audUrl}" download="${esc(audName)}" target="_blank" rel="noopener noreferrer">⬇</a></div>`;
-      }
-      if (m.file && safeMedia(m.file.url)) {
-        bodyHtml += `<a class="filecard" href="${esc(safeMedia(m.file.url))}" download="${esc(m.file.name || 'file')}" target="_blank" rel="noopener noreferrer"><div class="ficon">📎</div><div class="fmeta"><div class="fname">${esc(m.file.name || 'Attachment')}</div><div class="fsize">${esc(fmtBytes(m.file.size || 0))}</div></div><span>⬇</span></a>`;
-      }
-      if (m.text) {
-        bodyHtml += `<span>${formatMessageBodyHtml(m.text, isBotM)}</span>`;
-        if (!isBotM) bodyHtml += buildLinkPreviewHtml(m.text);
-      }
-      if (translatedCache[m.id]) {
-        bodyHtml += `<div class="trbox">🌐 <b>Translation:</b> ${esc(translatedCache[m.id])}</div>`;
-      }
-    }
-
-    if (m.poll && Array.isArray(m.poll.options)) {
-      const votes = m.poll.votes || {}, totalVotes = Object.keys(votes).length, myChoice = votes[me.uid];
-      bodyHtml += `<div class="pollbox"><div style="font-weight:700;font-size:13.5px">${m.poll.isQuiz ? '🧠 Quiz: ' : '📊 '}${esc(m.poll.question)}</div>${m.poll.options.map((opt, idx) => {
-        const cnt = Object.values(votes).filter(v => v === idx).length, pct = totalVotes ? Math.round((cnt / totalVotes) * 100) : 0;
-        const isCorr = m.poll.isQuiz && myChoice !== undefined && m.poll.correctIdx === idx;
-        return `<div class="pollopt ${myChoice === idx ? 'voted' : ''} ${isCorr ? 'quizcorrect' : ''}" data-mid="${esc(m.id)}" data-idx="${idx}"><span>${esc(opt)}${isCorr ? ' ✅' : ''}</span><span>${cnt} (${pct}%)</span></div>`;
-      }).join('')}</div>`;
-    }
-
-    const rMap = m.reactions || {}, grouped = {};
-    Object.entries(rMap).forEach(([uid, em]) => { if (em) { grouped[em] = grouped[em] || []; grouped[em].push(uid === me.uid ? 'You' : (chatMeta.memberNames?.[uid] || 'User')); } });
-    const reactHtml = Object.keys(grouped).length ? `<div class="reacts">${Object.entries(grouped).map(([em, who]) => `<span class="rpill" title="${esc(who.join(', '))}">${esc(em)} ${who.length > 1 ? who.length : ''}</span>`).join('')}</div>` : '';
-
-    const rxBtns = REACTIONS.map(em => `<span class="rx" data-em="${esc(em)}">${esc(em)}</span>`).join('');
-    const acts = m.deleted ? '' : `<div class="act">${rxBtns}<span class="act-rep">${esc(tr('replyBtn'))}</span><span class="act-fwd">${esc(tr('forwardBtn'))}</span>${m.text ? `<span class="act-tr">🌐 Translate</span>` : ''}${m.text ? `<span class="act-cpy">${esc(tr('copyBtn'))}</span>` : ''}${isMe && m.text && !isBotM ? `<span class="act-edt">${esc(tr('editBtn'))}</span>` : ''}${!isBotM ? `<span class="act-star">${isStarred ? esc(tr('unstarBtn')) : esc(tr('starBtn'))}</span><span class="act-pin">${isPinned ? esc(tr('unpinBtn')) : esc(tr('pinBtn'))}</span><span class="act-sel">${esc(tr('selectBtn'))}</span>` : ''}<span class="act-del" style="color:#ef4444">${esc(tr('deleteBtn'))}</span></div>`;
-    const edLbl = m.edited ? `<span class="ed">(edited)</span>` : '';
-
-    return `<div class="b ${isMe ? 'me' : ''} ${isBotM ? 'botmsg' : ''} ${m.silent ? 'silentmsg' : ''} ${isSel ? 'selected' : ''}" data-id="${esc(m.id)}">${senderHeader}${fwdHtml}${qHtml}${bodyHtml}${edLbl}<span class="tm">${esc(tm)}${ticks}</span>${reactHtml}${acts}</div>`;
-  }
-
-  function wireBubbleEvents(el, m) {
-    let startX = 0, startY = 0, swiped = false;
-    el.addEventListener('touchstart', e => {
-      if (!e.touches || !e.touches[0]) return;
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      swiped = false;
-    }, { passive: true });
-    el.addEventListener('touchmove', e => {
-      if (swiped || !e.touches || !e.touches[0]) return;
-      const dx = e.touches[0].clientX - startX;
-      const dy = e.touches[0].clientY - startY;
-      if (dx > 52 && Math.abs(dy) < 28 && !m.deleted) {
-        swiped = true;
-        setReply(m);
-        el.classList.add('swipe-replied');
-        setTimeout(() => el.classList.remove('swipe-replied'), 350);
-      }
-    }, { passive: true });
-
-    el.addEventListener('click', e => {
-      if (e.target.closest('a,button,audio,.pollopt,.act,.vo-open')) return;
-      if (selectionMode && !m.deleted) {
-        if (selectedMsgIds.has(m.id)) selectedMsgIds.delete(m.id); else selectedMsgIds.add(m.id);
-        updateSelectionHeader(); renderAll(); return;
-      }
-      el.classList.toggle('open');
+    // Mobile swipe gesture: swipe a message sideways to prepare a reply.
+    $ms.querySelectorAll('.b[data-id]').forEach(msgEl => {
+      let sx = 0, sy = 0, tracking = false;
+      msgEl.addEventListener('touchstart', ev => {
+        if (ev.touches.length !== 1) return;
+        sx = ev.touches[0].clientX; sy = ev.touches[0].clientY; tracking = true;
+      }, { passive: true });
+      msgEl.addEventListener('touchend', ev => {
+        if (!tracking || !ev.changedTouches.length) return;
+        tracking = false;
+        const dx = ev.changedTouches[0].clientX - sx, dy = ev.changedTouches[0].clientY - sy;
+        if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+        const mObj = msgs.find(x => x.id === msgEl.dataset.id);
+        if (!mObj || mObj.deleted) return;
+        replyState = { id: mObj.id, senderName: mObj.senderName || (mObj.senderId === me.uid ? 'You' : 'User'), preview: mObj.text || (mObj.file ? `📎 ${mObj.file.name}` : mObj.image ? '📷 Photo' : mObj.audio ? '🎤 Voice' : 'Message') };
+        const rt = document.getElementById('rtxt'), rb = document.getElementById('rbar'), txbox = document.getElementById('tx');
+        if (rt && rb) { rt.textContent = `Replying to ${replyState.senderName}: ${replyState.preview}`; rb.classList.add('on'); }
+        if (txbox) txbox.focus();
+        msgEl.classList.add('swipe-replied'); setTimeout(() => msgEl.classList.remove('swipe-replied'), 350);
+      }, { passive: true });
     });
-    const img = el.querySelector('img.zoomimg'); if (img) img.onclick = e => { e.stopPropagation(); openLightbox(img.src, m.text || '', false); };
-    const spd = el.querySelector('.spd-btn'); if (spd) spd.onclick = e => { e.stopPropagation(); toggleAudioSpeed(spd); };
 
-    const voBtn = el.querySelector('.vo-open');
-    if (voBtn) {
-      voBtn.onclick = async e => {
+    const loBtn = document.getElementById('loadold');
+    if (loBtn) loBtn.onclick = () => { msgLimit += 120; subscribeMessages(); };
+
+    $ms.querySelectorAll('.b .n').forEach(el => {
+      if (el.dataset.uid && el.dataset.uid !== AI_BOT_ID) el.onclick = e => { e.stopPropagation(); showPublicProfile(el.dataset.uid, el.textContent); };
+    });
+
+    $ms.querySelectorAll('.openonce').forEach(el => {
+      el.onclick = async e => {
         e.stopPropagation();
-        const safeImg = safeMedia(m.image), safeAud = safeMedia(m.audio);
-        if (safeImg) openLightbox(safeImg, 'View once photo', false);
-        else if (safeAud) { const a = new Audio(safeAud); a.play().catch(() => {}); toast('Playing view-once voice'); }
-        if (!isAiBot) {
-          try { await db.collection('chats').doc(cid).collection('messages').doc(m.id).update({ viewedByOnce: firebase.firestore.FieldValue.arrayUnion(me.uid), image: null, audio: null, text: '👁 Viewed once' }); } catch (ex) {}
+        const mid = el.dataset.mid, mObj = msgs.find(x => x.id === mid);
+        if (!mObj) return;
+        const safeImg = safeMedia(mObj.image), safeAud = safeMedia(mObj.audio);
+        await cref.collection('messages').doc(mid).update({ viewedByOnce: firebase.firestore.FieldValue.arrayUnion(me.uid) }).catch(() => {});
+        if (safeImg) openLightbox(safeImg, '👁 View-Once Photo (Closed = Gone Forever)', false);
+        else if (safeAud) toast('👁 View-once voice played');
+      };
+    });
+
+    $ms.querySelectorAll('.pollopt').forEach(el => {
+      el.onclick = async e => {
+        e.stopPropagation();
+        const mid = el.dataset.mid, idx = +el.dataset.idx, mObj = msgs.find(x => x.id === mid);
+        if (!mObj || !mObj.poll) return;
+        const nextVotes = JSON.parse(JSON.stringify(mObj.poll.votes || {}));
+        Object.keys(nextVotes).forEach(k => { nextVotes[k] = (nextVotes[k] || []).filter(u => u !== me.uid); });
+        nextVotes[idx] = [...(nextVotes[idx] || []), me.uid];
+        await cref.collection('messages').doc(mid).update({ 'poll.votes': nextVotes });
+      };
+    });
+
+    $ms.querySelectorAll('.zoomimg').forEach(im => { im.onclick = e => { e.stopPropagation(); openLightbox(im.src, '', false); }; });
+    $ms.querySelectorAll('.spdbtn').forEach(btn => {
+      const speeds = [1, 1.5, 2];
+      btn.onclick = e => {
+        e.stopPropagation();
+        const audio = btn.parentElement.querySelector('audio');
+        if (!audio) return;
+        const next = speeds[(speeds.indexOf(audio.playbackRate) + 1) % speeds.length];
+        audio.playbackRate = next; btn.textContent = `${next}x`;
+      };
+    });
+
+    $ms.querySelectorAll('.b').forEach(el => {
+      const mid = el.dataset.id, mObj = combined.find(x => x.id === mid);
+      el.onclick = e => {
+        if (e.target.closest('a,audio,button,.act,.pollopt,.zoomimg,.openonce')) return;
+        if (selectionMode) {
+          if (selectedIds.has(mid)) selectedIds.delete(mid); else selectedIds.add(mid);
+          if (!selectedIds.size) selectionMode = false;
+          renderHeader(); renderMsgs();
+          return;
+        }
+        openMenuMsgId = openMenuMsgId === mid ? null : mid;
+        $ms.querySelectorAll('.b.open').forEach(x => { if (x !== el) x.classList.remove('open'); });
+        el.classList.toggle('open', openMenuMsgId === mid);
+      };
+      if (!mObj) return;
+
+      el.querySelectorAll('.rx').forEach(rx => {
+        rx.onclick = async e => {
+          e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+          const emoji = rx.dataset.r, cur = mObj.reactions?.[emoji] || [], has = cur.includes(me.uid), FV = firebase.firestore.FieldValue;
+          await cref.collection('messages').doc(mid).update({ [`reactions.${emoji}`]: has ? FV.arrayRemove(me.uid) : FV.arrayUnion(me.uid) });
+        };
+      });
+
+      const rep = el.querySelector('.rep');
+      if (rep) rep.onclick = e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        replyState = { id: mid, senderName: mObj.senderName || 'User', preview: mObj.text || (mObj.file ? `📎 ${mObj.file.name}` : mObj.image ? '📷 Photo' : mObj.audio ? '🎤 Voice' : 'Poll') };
+        document.getElementById('rtxt').textContent = `Replying to ${replyState.senderName}: ${replyState.preview}`;
+        document.getElementById('rbar').classList.add('on');
+        document.getElementById('tx').focus();
+      };
+
+      const trbtn = el.querySelector('.trbtn');
+      if (trbtn) trbtn.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        const targetL = /[\u0980-\u09FF]/.test(mObj.text) ? 'en' : 'bn';
+        toast('Translating...');
+        const translated = await translateTextSmart(mObj.text, targetL);
+        let box = el.querySelector('.trbox');
+        if (!box) { box = document.createElement('div'); box.className = 'trbox'; el.insertBefore(box, el.querySelector('.tm')); }
+        box.textContent = `🌐 ${translated}`;
+      };
+
+      const rembtn = el.querySelector('.rembtn');
+      if (rembtn) rembtn.onclick = e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        const list = getReminders();
+        list.unshift({ id: 'rem_' + Date.now(), text: `${mObj.senderName}: ${mObj.text}`, done: false, createdAt: Date.now() });
+        saveReminders(list);
+        toast('⏰ Added to Reminders & Tasks!');
+      };
+
+      const fwd = el.querySelector('.fwd'); if (fwd) fwd.onclick = e => { e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open'); openForwardModal(mObj); };
+      const cp = el.querySelector('.cp'); if (cp) cp.onclick = async e => { e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open'); if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(mObj.text || ''); toast(tr('copied')); };
+
+      const star = el.querySelector('.star');
+      if (star) star.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        const exists = myStarred().find(s => s.id === mid), FV = firebase.firestore.FieldValue;
+        if (exists) {
+          await privRef().set({ starred: FV.arrayRemove(exists) }, { merge: true });
+          profile.starred = myStarred().filter(s => s.id !== mid);
+        } else {
+          const item = { id: mid, chatId: cid, chatTitle: title, senderName: mObj.senderName || 'User', preview: mObj.text || 'Media' };
+          await privRef().set({ starred: FV.arrayUnion(item) }, { merge: true });
+          profile.starred = [...myStarred(), item];
+        }
+        renderMsgs();
+      };
+
+      const pin = el.querySelector('.pin');
+      if (pin) pin.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        if (meta.pinnedMsg?.id === mid) await cref.update({ pinnedMsg: firebase.firestore.FieldValue.delete() });
+        else await cref.set({ pinnedMsg: { id: mid, senderName: mObj.senderName || 'User', preview: mObj.text || 'Media' } }, { merge: true });
+      };
+
+      const sel = el.querySelector('.sel');
+      if (sel) sel.onclick = e => { e.stopPropagation(); openMenuMsgId = null; selectionMode = true; selectedIds.add(mid); renderHeader(); renderMsgs(); };
+
+      const ed = el.querySelector('.edbtn');
+      if (ed) ed.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        const next = prompt('Edit message:', mObj.text || '');
+        if (!next || !next.trim() || next.trim() === mObj.text) return;
+        await cref.collection('messages').doc(mid).update({ text: next.trim(), edited: true });
+      };
+
+      const delall = el.querySelector('.delall');
+      if (delall) delall.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        if (!confirm('Delete for everyone?')) return;
+        if (isBotChat) {
+          const arr = getAiHistory(me.uid).filter(x => x.id !== mid);
+          saveAiHistory(me.uid, arr); msgs = arr; renderMsgs();
+        } else {
+          await cref.collection('messages').doc(mid).update({ deleted: true, text: '', image: null, audio: null, file: null, sticker: null, reactions: {} });
         }
       };
-    }
 
-    el.querySelectorAll('.pollopt').forEach(po => {
-      po.onclick = async e => {
-        e.stopPropagation(); if (isAiBot) return;
-        const idx = parseInt(po.dataset.idx, 10), mref = db.collection('chats').doc(cid).collection('messages').doc(m.id);
-        const cur = (m.poll?.votes || {})[me.uid];
-        await mref.update({ [`poll.votes.${me.uid}`]: cur === idx ? firebase.firestore.FieldValue.delete() : idx });
+      const delme = el.querySelector('.delme');
+      if (delme) delme.onclick = async e => {
+        e.stopPropagation(); openMenuMsgId = null; el.classList.remove('open');
+        if (isBotChat) {
+          const arr = getAiHistory(me.uid).filter(x => x.id !== mid);
+          saveAiHistory(me.uid, arr); msgs = arr; renderMsgs();
+        } else {
+          await cref.collection('messages').doc(mid).update({ hiddenFor: firebase.firestore.FieldValue.arrayUnion(me.uid) });
+        }
       };
     });
 
-    el.querySelectorAll('.act .rx').forEach(rx => {
-      rx.onclick = async e => {
-        e.stopPropagation(); el.classList.remove('open'); const em = rx.dataset.em;
-        if (isAiBot) { m.reactions = { ...(m.reactions || {}), [me.uid]: m.reactions?.[me.uid] === em ? null : em }; renderAll(); return; }
-        const cur = m.reactions?.[me.uid];
-        await db.collection('chats').doc(cid).collection('messages').doc(m.id).update({ [`reactions.${me.uid}`]: cur === em ? firebase.firestore.FieldValue.delete() : em });
-      };
-    });
-
-    const rep = el.querySelector('.act-rep'); if (rep) rep.onclick = e => { e.stopPropagation(); el.classList.remove('open'); setReply(m); };
-    const fwd = el.querySelector('.act-fwd'); if (fwd) fwd.onclick = e => { e.stopPropagation(); el.classList.remove('open'); openForwardModal({ text: m.text, image: m.image, fromName: m.senderName }); };
-    const trBtn = el.querySelector('.act-tr');
-    if (trBtn) trBtn.onclick = async e => {
-      e.stopPropagation(); el.classList.remove('open');
-      if (translatedCache[m.id]) { delete translatedCache[m.id]; renderAll(); return; }
-      const lang = prompt('Translate to (en / bn / banglish):', currentLang() === 'en' ? 'bn' : 'en');
-      if (!lang) return;
-      translatedCache[m.id] = await translateTextSmart(m.text, lang.trim().toLowerCase());
-      renderAll();
-    };
-    const cpy = el.querySelector('.act-cpy');
-    if (cpy) cpy.onclick = async e => { e.stopPropagation(); el.classList.remove('open'); if (m.text && navigator.clipboard?.writeText) await navigator.clipboard.writeText(m.text); toast(tr('copied')); };
-    const edt = el.querySelector('.act-edt');
-    if (edt) edt.onclick = async e => {
-      e.stopPropagation(); el.classList.remove('open');
-      const nv = prompt('Edit message:', m.text || '');
-      if (nv === null || !nv.trim() || nv.trim() === m.text) return;
-      await db.collection('chats').doc(cid).collection('messages').doc(m.id).update({ text: nv.trim(), edited: true });
-    };
-    const star = el.querySelector('.act-star');
-    if (star) star.onclick = async e => {
-      e.stopPropagation(); el.classList.remove('open');
-      const exists = myStarred().some(s => s.id === m.id), entry = { id: m.id, chatId: cid, chatTitle: displayPeerTitle(), senderName: m.senderName || 'User', preview: m.text || (m.image ? '📷 Photo' : m.audio ? '🎤 Voice' : 'Media') };
-      if (exists) { const cur = myStarred().find(s => s.id === m.id); await privRef().set({ starred: firebase.firestore.FieldValue.arrayRemove(cur) }, { merge: true }); profile.starred = myStarred().filter(s => s.id !== m.id); toast('Unstarred'); }
-      else { await privRef().set({ starred: firebase.firestore.FieldValue.arrayUnion(entry) }, { merge: true }); profile.starred = [...myStarred(), entry]; toast('Starred'); }
-    };
-    const pin = el.querySelector('.act-pin');
-    if (pin) pin.onclick = async e => { e.stopPropagation(); el.classList.remove('open'); const nextPin = chatMeta.pinnedMsgId === m.id ? null : m.id; await db.collection('chats').doc(cid).set({ pinnedMsgId: nextPin }, { merge: true }); toast(nextPin ? 'Pinned' : 'Unpinned'); };
-    const sel = el.querySelector('.act-sel');
-    if (sel) sel.onclick = e => { e.stopPropagation(); el.classList.remove('open'); selectionMode = true; selectedMsgIds.clear(); selectedMsgIds.add(m.id); updateSelectionHeader(); renderAll(); };
-    const del = el.querySelector('.act-del');
-    if (del) del.onclick = async e => {
-      e.stopPropagation(); el.classList.remove('open');
-      if (isAiBot) { const upd = getAiHistory(me.uid).filter(x => x.id !== m.id); saveAiHistory(me.uid, upd); allMsgs = upd; renderedIds.clear(); lastDayStr = ''; $msgs.innerHTML = ''; renderAll(); return; }
-      if (!confirm('Delete message?')) return;
-      if (m.senderId === me.uid) await db.collection('chats').doc(cid).collection('messages').doc(m.id).update({ deleted: true, text: null, image: null, audio: null, file: null });
-      else await db.collection('chats').doc(cid).collection('messages').doc(m.id).update({ hiddenFor: firebase.firestore.FieldValue.arrayUnion(me.uid) });
-    };
-  }
-
-  function renderSmartChips() {
-    const slot = document.getElementById('smartslot');
-    if (!slot) return;
-    if (isAiBot) {
-      const prompts = ['Explain in Banglish', 'Give 3 creative ideas', 'Summarize my day', 'Quick math / tip'];
-      slot.innerHTML = `<div class="quickchips">${prompts.map(p => `<button type="button" class="qchip" data-q="${esc(p)}">✨ ${esc(p)}</button>`).join('')}</div>`;
-      slot.querySelectorAll('.qchip').forEach(b => b.onclick = () => { const ta = document.getElementById('ta'); if (ta) { ta.value = b.dataset.q; ta.focus(); } });
-      return;
-    }
-    const lastIn = [...allMsgs].reverse().find(m => m.senderId !== me.uid && !m.deleted && m.text);
-    const replies = getSmartReplies(lastIn?.text || '');
-    slot.innerHTML = `<div class="quickchips">${replies.map(r => `<button type="button" class="qchip" data-r="${esc(r)}">⚡ ${esc(r)}</button>`).join('')}</div>`;
-    slot.querySelectorAll('.qchip').forEach(b => b.onclick = () => sendPayload({ text: b.dataset.r }));
-  }
-
-  function renderAll() {
-    renderPinBar();
+    if (wasBottom) scrollBot();
     renderSmartChips();
+  };
+
+  const setTyping = on => {
+    if (isBotChat) return;
     const now = Date.now();
-    const visible = allMsgs.filter(m => !(Array.isArray(m.hiddenFor) && m.hiddenFor.includes(me.uid)) && !(m.expiresAt && m.expiresAt <= now));
-    const newMsgs = visible.filter(m => !renderedIds.has(m.id));
-    const shouldLoadBtn = !isAiBot && hasMoreOlder;
-    let loadBtn = $msgs.querySelector('.loadoldbtn');
-    if (shouldLoadBtn && !loadBtn) {
-      loadBtn = document.createElement('button'); loadBtn.className = 'loadoldbtn'; loadBtn.textContent = '⬆ Load older messages';
-      loadBtn.onclick = () => { msgLimit += 35; renderedIds.clear(); lastDayStr = ''; $msgs.innerHTML = ''; subscribeMessages(); };
-      $msgs.prepend(loadBtn);
-    } else if (!shouldLoadBtn && loadBtn) loadBtn.remove();
+    if (on && now - lastTyp < 2500) return;
+    lastTyp = on ? now : 0;
+    cref.set({ typing: { [me.uid]: on ? now : 0 } }, { merge: true }).catch(() => {});
+  };
 
-    if (!newMsgs.length) return;
-    const frag = document.createDocumentFragment();
-    newMsgs.forEach(m => {
-      const ms = tsMs(m.createdAt) || m.createdAtMs || Date.now(), dStr = dayLabel(ms);
-      if (dStr && dStr !== lastDayStr) { lastDayStr = dStr; const sep = document.createElement('div'); sep.className = 'daysep'; sep.innerHTML = `<span>${esc(dStr)}</span>`; frag.appendChild(sep); }
-      const wrap = document.createElement('div'); wrap.innerHTML = renderBubbleHtml(m);
-      const bubble = wrap.firstElementChild;
-      if (bubble) { wireBubbleEvents(bubble, m); frag.appendChild(bubble); renderedIds.add(m.id); }
-    });
-    $msgs.appendChild(frag);
-    scrollBottom();
-  }
-
-  async function sendPayload(payload) {
-    const cleanText = payload.text ? String(payload.text).trim() : '';
-    const cleanImg = payload.image ? safeMedia(payload.image) : null;
-    const cleanAud = payload.audio ? safeMedia(payload.audio) : null;
-    const cleanFile = (payload.file && safeMedia(payload.file.url)) ? { name: String(payload.file.name || 'file').slice(0, 120), size: Number(payload.file.size) || 0, url: safeMedia(payload.file.url) } : null;
-    const cleanPoll = payload.poll || null;
-    const cleanSticker = payload.sticker || null;
-    const useSilent = payload.silent !== undefined ? !!payload.silent : silentNextSend;
-    const useTtl = payload.ttlSec !== undefined ? payload.ttlSec : perMsgTtlSec;
-
-    if (!cleanText && !cleanImg && !cleanAud && !cleanFile && !cleanPoll && !cleanSticker) return;
-    if (cleanImg && cleanImg.length > MAX_FREE_MEDIA_CHARS) return toast('Image too large');
-    if (cleanAud && cleanAud.length > MAX_FREE_MEDIA_CHARS) return toast('Audio too large');
-
-    if (silentNextSend) { silentNextSend = false; tcSilent.classList.remove('on'); }
-    if (perMsgTtlSec) { perMsgTtlSec = 0; tcTtl.textContent = '⏱ Timer: Off'; tcTtl.classList.remove('on'); }
-
-    const rep = replyTarget;
-    replyTarget = null; $rbar.classList.remove('on');
-    const ta = document.getElementById('ta'); if (ta && payload.clearInput !== false) { ta.value = ''; setDraft(cid, ''); }
-    const isVO = !!viewOnceMode;
-    if (viewOnceMode) { viewOnceMode = false; const vob = document.getElementById('vobtn'); if (vob) vob.classList.remove('active'); }
-
-    if (isAiBot) {
-      const uid = me.uid, hist = getAiHistory(uid), nowMs = Date.now();
-      const userMsg = { id: 'ai_u_' + nowMs + '_' + Math.random().toString(36).slice(2, 6), senderId: uid, senderName: myName(), text: cleanText || (cleanImg ? '📷 Photo' : cleanSticker ? `🏷 ${cleanSticker}` : 'Message'), image: cleanImg, sticker: cleanSticker, replyTo: rep, reactions: {}, createdAtMs: nowMs };
-      hist.push(userMsg); saveAiHistory(uid, hist); allMsgs = [...hist]; renderAll();
-      const typingId = 'ai_typing_' + nowMs;
-      allMsgs = [...hist, { id: typingId, senderId: AI_BOT_ID, senderName: AI_BOT_NAME, isBot: true, text: '⏳ Amar AI thinking / searching...', reactions: {}, createdAtMs: nowMs + 1 }];
-      renderAll();
-      const replyTxt = await superAiReply(cleanText || 'Hello', myName());
-      const botMsg = { id: 'ai_b_' + (nowMs + 2) + '_' + Math.random().toString(36).slice(2, 6), senderId: AI_BOT_ID, senderName: AI_BOT_NAME, isBot: true, text: replyTxt, reactions: {}, createdAtMs: nowMs + 2 };
-      const finalHist = [...getAiHistory(uid), botMsg];
-      saveAiHistory(uid, finalHist); allMsgs = finalHist; renderAll();
+  const sendPayload = async (payload, scheduleMs = 0) => {
+    if (isBotChat) {
+      const userText = String(payload.text || '').trim();
+      if (!userText) return toast('Type a message for Amar AI');
+      const now = Date.now();
+      const hist = getAiHistory(me.uid);
+      hist.push({ id: 'u_' + now, senderId: me.uid, senderName: myName(), text: userText, createdAtMs: now });
+      const typingId = 'bot_typing_' + now;
+      msgs = [...hist, { id: typingId, senderId: AI_BOT_ID, senderName: AI_BOT_NAME, text: '🔍 Amar AI is thinking...', createdAtMs: now + 1 }];
+      renderMsgs(); scrollBot();
+      try {
+        const replyText = await superAiReply(userText, myName());
+        hist.push({ id: 'b_' + Date.now(), senderId: AI_BOT_ID, senderName: AI_BOT_NAME, text: replyText, createdAtMs: Date.now() });
+      } catch (err) {
+        hist.push({ id: 'b_' + Date.now(), senderId: AI_BOT_ID, senderName: AI_BOT_NAME, text: generateFreeAiReply(userText, myName()), createdAtMs: Date.now() });
+      }
+      saveAiHistory(me.uid, hist); msgs = hist; renderMsgs(); scrollBot();
       return;
     }
 
-    if (!isGroup && peerUid && myBlocked().includes(peerUid)) return toast('User is blocked');
-    const fullPayload = { text: cleanText || null, image: cleanImg, audio: cleanAud, audioMime: payload.audioMime || audioMime || null, audioDuration: payload.audioDuration || null, file: cleanFile, viewOnce: isVO, poll: cleanPoll, sticker: cleanSticker, silent: useSilent, ttlSec: useTtl, replyTo: rep };
+    if (is1to1 && myBlocked().includes(peerUid)) return toast('User is blocked');
+    const rep = replyState;
+    replyState = null; document.getElementById('rbar').classList.remove('on');
+    clearTimeout(typClearT); setTyping(false);
+
+    const enrichedPayload = {
+      ...payload,
+      silent: silentNextSend,
+      ttlSec: perMsgTtlSec,
+      replyTo: rep
+    };
+
+    if (scheduleMs && scheduleMs > Date.now() + 5000) {
+      const sc = getScheduled();
+      sc.push({ id: 'sc_' + Date.now(), chatId: cid, sendAt: scheduleMs, ...enrichedPayload, chatMetaSnapshot: { members: meta.members || [] } });
+      saveScheduled(sc);
+      toast(`⏰ Scheduled for ${new Date(scheduleMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      return;
+    }
 
     if (!navigator.onLine) {
-      const cur = getOutbox();
-      if (!saveOutbox([...cur, { id: 'ob_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), chatId: cid, payload: fullPayload, chatMetaSnapshot: { isGroup, members: chatMeta.members || (peerUid ? [me.uid, peerUid] : [me.uid]), name: displayPeerTitle() } }])) return;
-      toast('Offline: message queued'); return;
-    }
-
-    try { await directSendToFirestore(cid, fullPayload, { isGroup, members: chatMeta.members || (peerUid ? [me.uid, peerUid] : [me.uid]), name: displayPeerTitle() }); }
-    catch (err) {
-      if (err?.code === 'permission-denied') { toast('Message could not be sent.'); return; }
-      const cur = getOutbox();
-      if (!saveOutbox([...cur, { id: 'ob_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), chatId: cid, payload: fullPayload, chatMetaSnapshot: { isGroup, members: chatMeta.members || (peerUid ? [me.uid, peerUid] : [me.uid]), name: displayPeerTitle() } }])) return;
-      toast('Saved to outbox; will retry');
-    }
-  }
-
-  function startSpeechRec() {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return toast('Voice-to-text not supported in this browser');
-    if (isListeningVoice) { stopSpeechRec(); return; }
-    try {
-      speechRec = new SR();
-      speechRec.lang = currentLang() === 'bn' ? 'bn-BD' : 'en-US';
-      speechRec.interimResults = true;
-      const micBtn = document.getElementById('micbtn'), ta = document.getElementById('ta');
-      isListeningVoice = true; if (micBtn) micBtn.classList.add('listening');
-      toast('🎙 Listening... tap mic again to stop');
-      speechRec.onresult = e => {
-        let transcript = '';
-        for (let i = e.resultIndex; i < e.results.length; i++) transcript += e.results[i][0].transcript;
-        if (ta) { ta.value = transcript.trim(); setDraft(cid, ta.value); }
-      };
-      speechRec.onend = () => stopSpeechRec();
-      speechRec.onerror = () => stopSpeechRec();
-      speechRec.start();
-    } catch (e) { stopSpeechRec(); }
-  }
-  function stopSpeechRec() {
-    isListeningVoice = false;
-    const micBtn = document.getElementById('micbtn'); if (micBtn) micBtn.classList.remove('listening');
-    if (speechRec) { try { speechRec.stop(); } catch (e) {} speechRec = null; }
-  }
-
-  function renderComposer() {
-    if (!isGroup && !isAiBot && peerUid && myBlocked().includes(peerUid)) {
-      $barslot.innerHTML = `<div class="blockedbar">You blocked ${esc(displayPeerTitle())}. Unblock in Settings to message.</div>`;
+      const ob = getOutbox();
+      ob.push({ id: 'ob_' + Date.now(), chatId: cid, createdAtMs: Date.now(), payload: enrichedPayload, chatMetaSnapshot: { members: meta.members || [] } });
+      saveOutbox(ob);
+      renderMsgs();
+      toast('🕒 Offline: Queued to send automatically');
       return;
     }
-    const savedDraft = getDraft(cid);
-    $barslot.innerHTML = `
-      <div class="moremenu" id="moremenu">
-        <button type="button" id="vobtn" class="${viewOnceMode ? 'active' : ''}"><span class="menu-ico">👁</span><span>View Once</span><span class="menu-state"></span></button>
-        <button type="button" id="filebtn"><span class="menu-ico">📎</span><span>File</span></button>
-        <button type="button" id="cambtn"><span class="menu-ico">📸</span><span>Camera</span></button>
-        <button type="button" id="recbtn"><span class="menu-ico">🎤</span><span>Voice Note</span></button>
-      </div>
+
+    try {
+      await directSendToFirestore(cid, enrichedPayload, meta);
+      if (viewOnceNext) {
+        viewOnceNext = false;
+        const vob = document.getElementById('vobtn');
+        if (vob) { vob.style.background = ''; vob.style.color = ''; }
+      }
+      if (silentNextSend) {
+        silentNextSend = false;
+        silentBtn.classList.remove('on');
+        silentBtn.textContent = '🤫 Silent: OFF';
+      }
+    } catch (e) {
+      if (e?.code === 'permission-denied') {
+        const box = document.getElementById('tx');
+        if (box && payload.text && !box.value) box.value = payload.text;
+        toast('Message could not be sent.');
+        return;
+      }
+      const ob = getOutbox();
+      ob.push({ id: 'ob_' + Date.now(), chatId: cid, createdAtMs: Date.now(), payload: enrichedPayload, chatMetaSnapshot: { members: meta.members || [] } });
+      saveOutbox(ob);
+      renderMsgs();
+      toast('Network issue: Queued in outbox');
+    }
+  };
+
+  const renderBottom = () => {
+    const slot = document.getElementById('botslot');
+    if (!slot) return;
+    if (is1to1 && myBlocked().includes(peerUid)) {
+      slot.innerHTML = `<div class="blockedbar">You blocked this user. <button class="btn sm sec" id="unblk" style="margin-left:8px;padding:6px 12px">${esc(tr('unblkBtn'))}</button></div>`;
+      document.getElementById('unblk').onclick = async () => {
+        await privRef().set({ blocked: firebase.firestore.FieldValue.arrayRemove(peerUid) }, { merge: true });
+        profile.blocked = myBlocked().filter(x => x !== peerUid); renderBottom(); renderHeader();
+      };
+      return;
+    }
+
+    slot.innerHTML = `
       <div class="bar">
-        <button type="button" class="ph plusbtn" id="plusbtn" title="More options">+</button>
-        <button type="button" class="ph" id="ebtn" title="Emoji">😊</button>
-        <textarea id="ta" rows="1" placeholder="${esc(tr('msgPlaceholder'))}">${esc(savedDraft)}</textarea>
+        ${isBotChat ? '' : `<button class="ph plusbtn" id="morebtn" title="More attachments">＋</button>
+          <div class="moremenu" id="moremenu">
+            <button type="button" id="pbtn"><span class="menu-ico">🖼️</span><span>Gallery</span></button>
+            <button type="button" id="cambtn"><span class="menu-ico">📸</span><span>Camera</span></button>
+            <button type="button" id="docbtn"><span class="menu-ico">📎</span><span>File</span></button>
+            <button type="button" id="vobtn" title="The next photo will disappear after it is viewed"><span class="menu-ico">👁️</span><span>View once</span><span class="menu-state" aria-hidden="true"></span></button>
+          </div>`}
         <input type="file" id="fi" accept="image/*" hidden>
-        <input type="file" id="ffi" accept=".pdf,.txt,.zip,.doc,.docx,.xls,.xlsx,.csv" hidden>
-        <button type="button" class="ph" id="phbtn" title="Photo">📷</button>
-        <button type="button" class="ph" id="micbtn" title="Voice-to-Text">🎙</button>
-        <button type="button" id="snd" title="Send">➤</button>
+        <input type="file" id="docfi" accept=".pdf,.doc,.docx,.txt,.zip,application/pdf,text/plain" hidden>
+        <textarea id="tx" rows="1" placeholder="${isBotChat ? 'Ask Amar AI anything...' : esc(tr('msgPlaceholder'))}"></textarea>
+        <button class="ph" id="ebtn" title="Emoji">😊</button>
+        <button class="ph" id="sttbtn" title="Voice typing">🎙️</button>
+        ${isBotChat ? '' : `<button class="ph" id="mbtn" title="Voice message">🎤</button>`}
+        <button id="sd" title="Send">➤</button>
       </div>`;
 
-    const ta = document.getElementById('ta');
-    const moremenu = document.getElementById('moremenu');
-    const plusbtn = document.getElementById('plusbtn');
-    const setMoreMenu = open => {
-      if (!moremenu) return;
-      const shouldOpen = typeof open === 'boolean' ? open : !moremenu.classList.contains('on');
-      moremenu.classList.toggle('on', shouldOpen);
-      if (plusbtn) { plusbtn.textContent = shouldOpen ? '×' : '+'; plusbtn.setAttribute('aria-expanded', String(shouldOpen)); }
-    };
-    const closeMoreMenu = () => setMoreMenu(false);
-    plusbtn.onclick = e => { e.stopPropagation(); $epanel.classList.remove('on'); setMoreMenu(); };
-    const onDocClick = e => { if (moremenu && !moremenu.contains(e.target) && e.target !== plusbtn) closeMoreMenu(); };
-    document.addEventListener('click', onDocClick); addSub(() => document.removeEventListener('click', onDocClick));
-    if (savedDraft) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 110) + 'px'; }
-    ta.oninput = () => {
-      ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 110) + 'px';
-      setDraft(cid, ta.value);
-      if (cid && !isAiBot && me && Date.now() - lastTypingSent > 2500) { lastTypingSent = Date.now(); db.collection('chats').doc(cid).set({ typing: { [me.uid]: Date.now() } }, { merge: true }).catch(() => {}); }
-    };
-    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendPayload({ text: ta.value }); } });
-    document.getElementById('snd').onclick = () => { closeMoreMenu(); sendPayload({ text: ta.value }); };
-    document.getElementById('ebtn').onclick = e => { e.stopPropagation(); closeMoreMenu(); $epanel.classList.toggle('on'); };
-    document.getElementById('micbtn').onclick = () => { closeMoreMenu(); startSpeechRec(); };
+    const tx = document.getElementById('tx'), ep = document.getElementById('epanel'), mpop = document.getElementById('mpop');
+    tx.value = getDraft(cid);
+    tx.style.height = 'auto';
+    tx.style.height = Math.min(tx.scrollHeight, 110) + 'px';
+
+    document.getElementById('ebtn').onclick = () => ep.classList.toggle('on');
+    const moreBtn = document.getElementById('morebtn'), moreMenu = document.getElementById('moremenu');
+    if (moreBtn && moreMenu) moreBtn.onclick = e => { e.stopPropagation(); moreMenu.classList.toggle('on'); };
+    if (moreMenu) moreMenu.querySelectorAll('button').forEach(b => b.addEventListener('click', () => moreMenu.classList.remove('on')));
+    ep.querySelectorAll('button').forEach(b => { b.onclick = () => { tx.value += b.textContent; setDraft(cid, tx.value); tx.focus(); }; });
 
     const vobtn = document.getElementById('vobtn');
-    vobtn.onclick = () => { viewOnceMode = !viewOnceMode; vobtn.classList.toggle('active', viewOnceMode); closeMoreMenu(); toast(viewOnceMode ? '👁 View-once ON for next media' : 'View-once OFF'); };
-
-    document.getElementById('phbtn').onclick = () => { closeMoreMenu(); document.getElementById('fi').click(); };
-    document.getElementById('fi').onchange = async e => {
-      const f = e.target.files?.[0]; if (!f) return;
-      try { const sh = await shrink(f); await sendPayload({ image: sh.dataUrl, text: ta.value }); } catch (ex) { toast(ex.message); }
-      e.target.value = '';
-    };
-
-    document.getElementById('filebtn').onclick = () => { closeMoreMenu(); document.getElementById('ffi').click(); };
-    document.getElementById('ffi').onchange = async e => {
-      const f = e.target.files?.[0]; if (!f) return;
-      if (f.size > 420000) return toast('Max file size 420 KB');
-      const r = new FileReader();
-      r.onload = async () => { if (typeof r.result === 'string' && safeMedia(r.result)) await sendPayload({ file: { name: f.name, size: f.size, url: r.result } }); };
-      r.readAsDataURL(f); e.target.value = '';
-    };
-
-    document.getElementById('cambtn').onclick = async () => {
-      closeMoreMenu();
-      if (!navigator.mediaDevices?.getUserMedia) return toast('Camera not supported');
-      let stream = null;
-      const modal = document.createElement('div'); modal.className = 'modal';
-      modal.innerHTML = `<div class="mbox"><div class="mhead"><span>📸 Camera</span><button id="camcl">✕</button></div><div class="mbody"><div class="cambox"><video id="camvid" autoplay playsinline muted></video></div><div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="camsnap">Capture & Send</button><button class="btn sec" id="camflip">Flip</button></div></div></div>`;
-      document.body.appendChild(modal);
-      let facing = 'user';
-      const startCam = async () => { if (stream) stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing } }, audio: false }); document.getElementById('camvid').srcObject = stream; };
-      const closeCam = () => { if (stream) stream.getTracks().forEach(t => t.stop()); modal.remove(); };
-      modal.querySelector('#camcl').onclick = closeCam;
-      modal.querySelector('#camflip').onclick = async () => { facing = facing === 'user' ? 'environment' : 'user'; try { await startCam(); } catch (ex) {} };
-      modal.querySelector('#camsnap').onclick = async () => {
-        const v = document.getElementById('camvid'), c = document.createElement('canvas');
-        c.width = v.videoWidth || 640; c.height = v.videoHeight || 480;
-        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-        const rawUrl = c.toDataURL('image/jpeg', 0.72); closeCam();
-        try {
-          const blob = await (await fetch(rawUrl)).blob();
-          const sh = await shrink(new File([blob], 'camera.jpg', { type: 'image/jpeg' }));
-          await sendPayload({ image: sh.dataUrl });
-        } catch (ex) { toast(ex.message); }
+    if (vobtn) {
+      vobtn.classList.toggle('active', !!viewOnceNext);
+      vobtn.setAttribute('aria-pressed', String(!!viewOnceNext));
+      vobtn.onclick = () => {
+        viewOnceNext = !viewOnceNext;
+        vobtn.classList.toggle('active', viewOnceNext);
+        vobtn.setAttribute('aria-pressed', String(viewOnceNext));
+        toast(viewOnceNext ? '👁️ View once is ON for the next photo.' : 'View once is OFF.');
       };
-      try { await startCam(); } catch (ex) { closeCam(); toast('Camera permission denied'); }
+    }
+
+    if (!isBotChat) {
+      document.getElementById('pbtn').onclick = () => document.getElementById('fi').click();
+      document.getElementById('fi').onchange = async e => {
+        const f = e.target.files[0]; if (!f) return;
+        try {
+          toast('Optimizing HD photo...');
+          const { dataUrl } = await shrink(f, 1080, 0.76);
+          await sendPayload({ image: dataUrl, viewOnce: viewOnceNext });
+          toast(tr('photoSent'));
+        } catch (ex) { toast(ex.message); }
+        e.target.value = '';
+      };
+
+      document.getElementById('docbtn').onclick = () => document.getElementById('docfi').click();
+      document.getElementById('docfi').onchange = async e => {
+        const f = e.target.files[0]; if (!f) return;
+        if (f.size > 420 * 1024) { e.target.value = ''; return toast('Max 420 KB document supported'); }
+        try {
+          const dataUrl = await blobToDataUrl(f);
+          await sendPayload({ file: { name: f.name, size: f.size, type: f.type || 'application/octet-stream', dataUrl } });
+          toast('Document sent');
+        } catch (ex) { toast('File read error'); }
+        e.target.value = '';
+      };
+
+      document.getElementById('cambtn').onclick = () => openCameraModal(async dataUrl => {
+        await sendPayload({ image: dataUrl, viewOnce: viewOnceNext });
+        toast(tr('photoSent'));
+      });
+
+      document.getElementById('mbtn').onclick = () => startVoiceRec(async (dataUrl, audioMime, audioDuration) => {
+        await sendPayload({ audio: dataUrl, audioMime, audioDuration });
+        toast(tr('voiceSent'));
+      });
+
+    }
+
+    const sttBtn = document.getElementById('sttbtn');
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRec && sttBtn) {
+      let rec = null, listening = false;
+      sttBtn.onclick = () => {
+        if (listening && rec) { rec.stop(); return; }
+        rec = new SpeechRec();
+        rec.lang = currentLang() === 'bn' ? 'bn-BD' : 'en-US';
+        rec.interimResults = false;
+        rec.onstart = () => { listening = true; sttBtn.classList.add('listening'); toast('Speak now...'); };
+        rec.onresult = ev => { const spoken = ev.results?.[0]?.[0]?.transcript || ''; if (spoken) { tx.value = (tx.value + ' ' + spoken).trim(); setDraft(cid, tx.value); } };
+        rec.onerror = () => toast('Voice typing unavailable');
+        rec.onend = () => { listening = false; sttBtn.classList.remove('listening'); };
+        rec.start();
+      };
+    } else if (sttBtn) sttBtn.style.display = 'none';
+
+    const send = () => {
+      const t = tx.value.trim(); if (!t) return;
+      tx.value = ''; tx.style.height = 'auto'; ep.classList.remove('on'); mpop.style.display = 'none';
+      setDraft(cid, '');
+      sendPayload({ text: t });
     };
+    document.getElementById('sd').onclick = send;
+    tx.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+    tx.addEventListener('input', () => {
+      tx.style.height = 'auto'; tx.style.height = Math.min(tx.scrollHeight, 110) + 'px';
+      setDraft(cid, tx.value);
+      setTyping(!!tx.value.trim()); clearTimeout(typClearT); typClearT = setTimeout(() => setTyping(false), 3000);
+      if (meta.isGroup) {
+        const m = tx.value.match(/(?:^|\s)@([a-z0-9_]*)$/i);
+        if (m) {
+          const q = m[1].toLowerCase();
+          const cands = (meta.members || []).filter(u => u !== me.uid).map(u => ({ name: meta.memberNames?.[u] || 'User', un: meta.memberUsernames?.[u] || '' })).filter(x => x.un && x.un.toLowerCase().startsWith(q));
+          if (cands.length) {
+            mpop.style.display = 'block';
+            mpop.innerHTML = cands.map(c => `<div class="mrow mitem" data-u="${esc(c.un)}" style="padding:8px 12px;cursor:pointer"><b>${esc(c.name)}</b> <span class="hint" style="margin:0">@${esc(c.un)}</span></div>`).join('');
+            mpop.querySelectorAll('.mitem').forEach(it => { it.onclick = () => { tx.value = tx.value.replace(/@([a-z0-9_]*)$/i, `@${it.dataset.u} `); mpop.style.display = 'none'; tx.focus(); }; });
+            return;
+          }
+        }
+      }
+      mpop.style.display = 'none';
+    });
+  };
 
-    document.getElementById('recbtn').onclick = async () => {
-      closeMoreMenu();
-      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Voice recording not supported');
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioChunks = []; recSec = 0; audioMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-        mediaRecorder = new MediaRecorder(stream, { mimeType: audioMime });
-        const recbar = document.getElementById('recbar'), rectm = document.getElementById('rectm');
-        recbar.classList.add('on'); rectm.textContent = '00:00';
-        recTimer = setInterval(() => {
-          recSec += 1; rectm.textContent = `${String(Math.floor(recSec / 60)).padStart(2, '0')}:${String(recSec % 60).padStart(2, '0')}`;
-          if (recSec >= MAX_FREE_VOICE_SEC) { toast(`Max ${MAX_FREE_VOICE_SEC}s voice note`); document.getElementById('recstop').click(); }
-        }, 1000);
-        const finishRec = shouldSend => {
-          clearInterval(recTimer); recbar.classList.remove('on');
-          const dur = recSec;
-          mediaRecorder.onstop = () => {
-            stream.getTracks().forEach(t => t.stop());
-            if (!shouldSend || !audioChunks.length) return;
-            const blob = new Blob(audioChunks, { type: audioMime }), r = new FileReader();
-            r.onload = async () => {
-              if (typeof r.result === 'string' && r.result.length <= MAX_FREE_MEDIA_CHARS && safeMedia(r.result)) await sendPayload({ audio: r.result, audioMime, audioDuration: dur });
-              else toast('Voice too large');
-            };
-            r.readAsDataURL(blob);
-          };
-          if (mediaRecorder.state !== 'inactive') mediaRecorder.stop();
-        };
-        mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
-        document.getElementById('recstop').onclick = () => finishRec(true);
-        document.getElementById('reccncl').onclick = () => finishRec(false);
-        mediaRecorder.start(250);
-      } catch (ex) { toast('Microphone permission denied'); }
-    };
-  }
+  document.getElementById('rcncl').onclick = () => { replyState = null; document.getElementById('rbar').classList.remove('on'); };
+  document.getElementById('reccncl').onclick = () => stopVoiceRec(true);
+  document.getElementById('recstop').onclick = () => stopVoiceRec(false);
 
-  $epanel.innerHTML = EMOJIS.map(em => `<button type="button">${esc(em)}</button>`).join('');
-  $epanel.querySelectorAll('button').forEach(b => {
-    b.onclick = () => { const ta = document.getElementById('ta'); if (!ta) return; ta.value += b.textContent; setDraft(cid, ta.value); ta.focus(); };
-  });
-  renderComposer();
+  renderHeader(); renderBottom();
 
-  if (isAiBot) {
-    allMsgs = getAiHistory(me.uid);
-    renderAll();
+  if (isBotChat) {
+    msgs = getAiHistory(me.uid);
+    renderMsgs();
+    setTimeout(scrollBot, 30);
     return;
-  }
-
-  addSub(db.collection('chats').doc(cid).onSnapshot(snap => {
-    if (!snap.exists) return;
-    chatMeta = { id: snap.id, ...snap.data() }; isGroup = !!chatMeta.isGroup; applyWp(); renderPinBar();
-    const hsub = document.getElementById('hsub'), htitle = document.getElementById('htitle');
-    if (htitle) htitle.innerHTML = `${esc(displayPeerTitle())} ${streak >= 2 ? `<span class="streakpill">🔥 ${streak}d</span>` : ''}`;
-    if (!hsub) return;
-    const typingPeers = Object.entries(chatMeta.typing || {}).filter(([u, t]) => u !== me.uid && isTyping(t)).map(([u]) => chatMeta.memberNames?.[u] || 'Someone');
-    if (typingPeers.length) hsub.innerHTML = `<span class="typlbl">${esc(isGroup ? `${typingPeers.join(', ')} typing...` : 'typing...')}</span>`;
-    else if (isGroup) hsub.textContent = `${(chatMeta.members || []).length} members`;
-  }, () => {}));
-
-  if (!isGroup && peerUid) {
-    addSub(db.collection('presence').doc(peerUid).onSnapshot(pSnap => {
-      const pData = pSnap.exists ? pSnap.data() : null;
-      const typingPeers = Object.entries(chatMeta.typing || {}).filter(([u, t]) => u !== me.uid && isTyping(t));
-      const hsub = document.getElementById('hsub');
-      if (hsub && !typingPeers.length) hsub.textContent = fmtStatus(pData, pData?.online !== false);
-    }, () => {}));
   }
 
   let msgUnsub = null;
   function subscribeMessages() {
     if (msgUnsub) { try { msgUnsub(); } catch (e) {} }
-    msgUnsub = db.collection('chats').doc(cid).collection('messages').orderBy('createdAt', 'desc').limit(msgLimit).onSnapshot(snap => {
-      hasMoreOlder = snap.docs.length >= msgLimit;
-      const ordered = snap.docs.reverse().map(d => ({ id: d.id, ...d.data() }));
-      const prevIds = new Set(allMsgs.map(x => x.id));
-      const hadChanged = ordered.some(m => {
-        if (!prevIds.has(m.id)) return true;
-        const old = allMsgs.find(x => x.id === m.id);
-        return !old || old.deleted !== m.deleted || old.text !== m.text || JSON.stringify(old.reactions || {}) !== JSON.stringify(m.reactions || {}) || JSON.stringify(old.seenBy || []) !== JSON.stringify(m.seenBy || []) || JSON.stringify(old.poll?.votes || {}) !== JSON.stringify(m.poll?.votes || {});
-      });
-      allMsgs = ordered;
-      if (hadChanged) { renderedIds.clear(); lastDayStr = ''; $msgs.innerHTML = ''; }
-      renderAll();
-      if (me && sendReceiptsPref() && !document.hidden && Date.now() - lastSeenWrite > 1200) {
-        lastSeenWrite = Date.now();
-        db.collection('chats').doc(cid).set({ unread: { [me.uid]: 0 }, seenBy: { [me.uid]: Date.now() } }, { merge: true }).catch(() => {});
-        snap.docs.forEach(d => {
-          const x = d.data();
-          if (x.senderId !== me.uid && !(Array.isArray(x.seenBy) && x.seenBy.includes(me.uid))) {
-            d.ref.update({ seenBy: firebase.firestore.FieldValue.arrayUnion(me.uid) }).catch(() => {});
+    msgUnsub = subscribeWithIndexFallback(
+      cref.collection('messages').orderBy('createdAt', 'desc').limit(msgLimit),
+      cref.collection('messages').limit(msgLimit),
+      snap => {
+        const clearMs = tsMs(meta.clearedAt?.[me.uid]);
+        msgs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          .filter(m => !clearMs || (tsMs(m.createdAt) || m.createdAtMs || 0) > clearMs)
+          .sort((a, b) => (tsMs(a.createdAt) || a.createdAtMs || 0) - (tsMs(b.createdAt) || b.createdAtMs || 0));
+        renderMsgs();
+        if (sendReceiptsPref() && !document.hidden) {
+          const unseen = msgs.filter(m => m.senderId !== me.uid && !(m.seenBy || []).includes(me.uid));
+          if (unseen.length) {
+            const batch = db.batch(), FV = firebase.firestore.FieldValue;
+            unseen.slice(-25).forEach(m => batch.update(cref.collection('messages').doc(m.id), { deliveredTo: FV.arrayUnion(me.uid), seenBy: FV.arrayUnion(me.uid) }));
+            batch.commit().catch(() => {});
           }
-        });
+        }
+      },
+      err => { $ms.innerHTML = `<div class="empty">Error: ${esc(err.message)}</div>`; }
+    );
+  }
+  addSub(() => { if (msgUnsub) { try { msgUnsub(); } catch (e) {} } });
+
+  addSub(cref.onSnapshot(d => {
+    if (!d.exists) return;
+    meta = d.data();
+    renderHeader(); renderPinBar(); applyWallpaper(); renderMsgs();
+    if ((meta.unread?.[me.uid] || 0) > 0 && !document.hidden) cref.set({ unread: { [me.uid]: 0 } }, { merge: true }).catch(() => {});
+  }, () => {}));
+
+  if (is1to1) {
+    addSub(db.collection('presence').doc(peerUid).onSnapshot(d => { peerPres = d.exists ? d.data() : null; renderHeader(); }, () => {}));
+    addSub(db.collection('users').doc(peerUid).onSnapshot(d => {
+      if (d.exists) {
+        peerUserDoc = d.data();
+        userProfilesCache[peerUid] = peerUserDoc;
+        userProfileFetchedAt[peerUid] = Date.now();
+        renderHeader();
       }
-      if (searchQ) runSearch();
-    }, () => {});
+    }, () => {}));
   }
   subscribeMessages();
-  addSub(() => { if (msgUnsub) { try { msgUnsub(); } catch (e) {} } });
 }
+
+
+/* ---------- NEO QUALITY-OF-LIFE & PERFORMANCE LAYER ---------- */
+(function installNeoUX(){
+  // Avoid repeatedly painting avatar images that are already cached by the browser.
+  document.addEventListener('error', ev => {
+    const img = ev.target;
+    if (img?.matches?.('.av-img,.feedimg,.storycard img')) {
+      img.dataset.failed = '1';
+      if (img.classList.contains('av-img')) {
+        img.style.display = 'none';
+        if (img.nextElementSibling) img.nextElementSibling.style.visibility = 'visible';
+      }
+    }
+  }, true);
+  // Escape closes the topmost modal/lightbox/menu without disturbing an active call.
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape') return;
+    const lightbox = document.querySelector('.lbox');
+    const modal = document.querySelector('.modal');
+    const menu = document.querySelector('.menu');
+    if (lightbox) lightbox.remove();
+    else if (modal) modal.remove();
+    else if (menu) menu.remove();
+  });
+  // Keep text inputs responsive on mobile and prevent accidental double submits.
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button');
+    if (!b || b.disabled || b.dataset.busy === '1') return;
+    if (b.id === 'sd' || b.id === 'feed_post_btn') {
+      b.dataset.busy = '1';
+      setTimeout(() => { b.dataset.busy = '0'; }, 450);
+    }
+  }, true);
+})();
+
 </script>
 <script async fetchpriority="high" data-cfasync="false" src="https://bicea.org/21/ca3a7c3a2163275176f511d0fc1632e4"></script>
 <div id="container-ca3a7c3a2163275176f511d0fc1632e4"></div>
