@@ -716,6 +716,7 @@ input[type=text],input[type=email],input[type=password],input[type=datetime-loca
   .moremenu #vobtn.active .menu-state{background:var(--g);box-shadow:0 0 0 3px color-mix(in srgb,var(--g) 18%,transparent)}
   .bar{position:relative}
   .bar .plusbtn{font-size:23px;font-weight:500;min-width:38px}
+  .msgs .b[data-id]{touch-action:pan-y}
   .b.swipe-replied{outline:2px solid var(--g);outline-offset:2px}
   @media(max-width:600px){.theme-colors{grid-template-columns:repeat(2,minmax(0,1fr))}.bar{gap:5px;padding:7px}.bar textarea{min-width:0}.bar button.ph{min-width:34px;padding:7px}.bar .plusbtn{min-width:34px}}
 
@@ -4754,18 +4755,45 @@ function chatView(cid, title, peerUid) {
 
     $ms.innerHTML = items.length ? (loadOldHtml + items.join('')) : `<div class="empty">${isBotChat ? '👋 Say Hi to Amar AI!' : 'No messages yet. Say Hi!'}</div>`;
 
-    // Mobile swipe gesture: swipe a message sideways to prepare a reply.
+    // Slide to reply: phone e angul diye, PC te mouse diye message dan dike tano.
     $ms.querySelectorAll('.b[data-id]').forEach(msgEl => {
-      let sx = 0, sy = 0, tracking = false;
-      msgEl.addEventListener('touchstart', ev => {
-        if (ev.touches.length !== 1) return;
-        sx = ev.touches[0].clientX; sy = ev.touches[0].clientY; tracking = true;
-      }, { passive: true });
-      msgEl.addEventListener('touchend', ev => {
-        if (!tracking || !ev.changedTouches.length) return;
-        tracking = false;
-        const dx = ev.changedTouches[0].clientX - sx, dy = ev.changedTouches[0].clientY - sy;
-        if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+      let sx = 0, sy = 0, dx = 0, pid = null, dragging = false;
+      const reset = () => {
+        pid = null; dragging = false; dx = 0;
+        msgEl.style.transition = 'transform .18s ease'; msgEl.style.transform = ''; msgEl.style.userSelect = '';
+      };
+      msgEl.addEventListener('pointerdown', ev => {
+        if (selectionMode || !ev.isPrimary || ev.button !== 0) return;
+        if (ev.target.closest('button,a,input,audio,video,.act,.pollbox,.rpill')) return;
+        pid = ev.pointerId; sx = ev.clientX; sy = ev.clientY; dx = 0; dragging = false;
+      });
+      msgEl.addEventListener('pointermove', ev => {
+        if (ev.pointerId !== pid) return;
+        if (ev.pointerType === 'mouse' && !(ev.buttons & 1)) return reset();
+        const mx = ev.clientX - sx, my = ev.clientY - sy;
+        if (!dragging) {
+          if (Math.abs(my) > 12 && Math.abs(my) > Math.abs(mx)) { pid = null; return; }
+          if (mx < 12 || mx < Math.abs(my) * 1.25) return;
+          dragging = true;
+          try { msgEl.setPointerCapture(pid); } catch (e) {}
+          msgEl.style.transition = 'none'; msgEl.style.userSelect = 'none';
+          window.getSelection()?.removeAllRanges();
+        }
+        ev.preventDefault();
+        dx = Math.max(0, Math.min(90, mx));
+        msgEl.style.transform = `translateX(${dx}px)`;
+      });
+      msgEl.addEventListener('pointercancel', reset);
+      msgEl.addEventListener('pointerup', ev => {
+        if (ev.pointerId !== pid) return;
+        const wasDrag = dragging, dist = dx;
+        reset();
+        if (!wasDrag) return;
+        // drag er por je click ashe seta atkano (photo khule jawa bondho)
+        const stopClick = e => { e.stopPropagation(); e.preventDefault(); };
+        msgEl.addEventListener('click', stopClick, { capture: true, once: true });
+        setTimeout(() => msgEl.removeEventListener('click', stopClick, { capture: true }), 60);
+        if (dist < 55) return;
         const mObj = msgs.find(x => x.id === msgEl.dataset.id);
         if (!mObj || mObj.deleted) return;
         replyState = { id: mObj.id, senderName: mObj.senderName || (mObj.senderId === me.uid ? 'You' : 'User'), preview: mObj.text || (mObj.file ? `📎 ${mObj.file.name}` : mObj.image ? '📷 Photo' : mObj.audio ? '🎤 Voice' : 'Message') };
@@ -4773,7 +4801,8 @@ function chatView(cid, title, peerUid) {
         if (rt && rb) { rt.textContent = `Replying to ${replyState.senderName}: ${replyState.preview}`; rb.classList.add('on'); }
         if (txbox) txbox.focus();
         msgEl.classList.add('swipe-replied'); setTimeout(() => msgEl.classList.remove('swipe-replied'), 350);
-      }, { passive: true });
+      });
+      msgEl.addEventListener('dragstart', ev => ev.preventDefault());
     });
 
     const loBtn = document.getElementById('loadold');
