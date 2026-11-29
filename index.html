@@ -1030,6 +1030,9 @@ function getVaultChatIds() { try { return JSON.parse(localStorage.getItem(vaultC
 function saveVaultChatIds(arr) { try { localStorage.setItem(vaultChatsKey(), JSON.stringify([...new Set(arr)])); } catch (e) {} }
 function getCustomFolders() { try { return JSON.parse(localStorage.getItem(foldersKey()) || '[]'); } catch (e) { return []; } }
 function saveCustomFolders(arr) { try { localStorage.setItem(foldersKey(), JSON.stringify(arr.slice(0, 12))); } catch (e) {} }
+function folderChatsKey(fname) { return `amar_fchats_${me?.uid || 'guest'}_${fname}`; }
+function getFolderChatIds(fname) { try { return JSON.parse(localStorage.getItem(folderChatsKey(fname)) || '[]'); } catch (e) { return []; } }
+function saveFolderChatIds(fname, arr) { try { localStorage.setItem(folderChatsKey(fname), JSON.stringify([...new Set(arr)])); } catch (e) {} }
 function getReminders() { try { return JSON.parse(localStorage.getItem(remindersKey()) || '[]'); } catch (e) { return []; } }
 function saveReminders(arr) { try { localStorage.setItem(remindersKey(), JSON.stringify(arr.slice(-80))); } catch (e) {} }
 function getPersonalNotes() { try { return JSON.parse(localStorage.getItem(notesKey()) || '[]'); } catch (e) { return []; } }
@@ -1719,6 +1722,10 @@ async function flushOutboxAndScheduled() {
 }
 
 async function directSendToFirestore(targetChatId, payload, fallbackMeta = {}) {
+  const peerInFallback = Array.isArray(fallbackMeta.members) ? fallbackMeta.members.find(u => u && u !== me.uid) : null;
+  if (!fallbackMeta.isGroup && peerInFallback && myBlocked().includes(peerInFallback)) {
+    throw new Error('User is blocked');
+  }
   const cref = db.collection('chats').doc(targetChatId);
   const snap = await cref.get();
   const meta = snap.exists ? snap.data() : fallbackMeta;
@@ -2840,7 +2847,10 @@ function profileView() {
       preset: selectedPreset,
       accent: document.getElementById('th_acc').value,
       meColor: document.getElementById('th_me').value,
-      chatBg: document.getElementById('th_bg').value
+      chatBg: document.getElementById('th_bg').value,
+      appBg: document.getElementById('th_appbg').value,
+      panelBg: document.getElementById('th_panel').value,
+      textColor: document.getElementById('th_text').value
     };
     if (!name) return toast('Name required');
     if (pinCode && !/^\d{4,6}$/.test(pinCode)) return toast('PIN must be 4-6 digits');
@@ -3736,6 +3746,10 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       if (activeFolder === 'groups' && !c.isGroup) return false;
       if (activeFolder === 'ai' && !c.isBot) return false;
       if (activeFolder === 'unread' && !(c.unread?.[me.uid] > 0)) return false;
+      if (activeFolder.startsWith('cf_')) {
+        const fname = activeFolder.slice(3);
+        if (!getFolderChatIds(fname).includes(c.id)) return false;
+      }
 
       if (!q) return true;
       const t = chatTitle(c).toLowerCase(), lm = preview(c).toLowerCase(), oid = otherUid(c);
@@ -4433,6 +4447,7 @@ function chatView(cid, title, peerUid) {
           ${isBotChat ? `<div id="aiclr">🧹 Clear AI History</div>` : `
             ${is1to1 ? `<div id="cprof">👤 View Profile</div>` : ''}
             <div id="cnick">🏷️ Set Chat Nickname</div>
+            <div id="cfolder">📁 Add / Remove Folder</div>
             <div id="cvault">${inVault ? '🔓 Remove from Secret Vault' : '🔒 Hide in Secret Vault'}</div>
             <div id="cgal">🖼️ Shared Photos</div>
             <div id="cpoll">📊 Create Poll / Quiz</div>
@@ -4474,6 +4489,43 @@ function chatView(cid, title, peerUid) {
         setChatNick(cid, nextNick);
         renderHeader();
         toast('Nickname updated');
+      };
+      document.getElementById('cfolder').onclick = () => {
+        const folders = getCustomFolders();
+        if (!folders.length) {
+          const fname = prompt('No custom folders yet. Enter new folder name:');
+          if (!fname || !fname.trim()) return;
+          const clean = fname.trim().slice(0, 18);
+          saveCustomFolders([clean]);
+          saveFolderChatIds(clean, [cid]);
+          toast(`📁 Added to "${clean}"`);
+          return;
+        }
+        const modal = document.createElement('div'); modal.className = 'modal';
+        modal.innerHTML = `
+          <div class="mbox" style="max-width:360px">
+            <div class="mhead"><span>📁 Assign Chat to Folders</span><button id="cfcl">✕</button></div>
+            <div class="mbody">
+              ${folders.map(f => {
+                const checked = getFolderChatIds(f).includes(cid);
+                return `<label class="togrow"><span>📁 ${esc(f)}</span><input type="checkbox" class="cfchk" value="${esc(f)}" ${checked ? 'checked' : ''}></label>`;
+              }).join('')}
+              <button class="btn sm" id="cfsave" style="width:100%;margin-top:10px">Save Folders</button>
+            </div>
+          </div>`;
+        document.body.appendChild(modal);
+        modal.querySelector('#cfcl').onclick = () => modal.remove();
+        modal.onclick = e => { if (e.target === modal) modal.remove(); };
+        modal.querySelector('#cfsave').onclick = () => {
+          modal.querySelectorAll('.cfchk').forEach(chk => {
+            const fname = chk.value;
+            const cur = getFolderChatIds(fname);
+            if (chk.checked) saveFolderChatIds(fname, [...cur, cid]);
+            else saveFolderChatIds(fname, cur.filter(x => x !== cid));
+          });
+          modal.remove();
+          toast('Folders updated');
+        };
       };
       document.getElementById('cvault').onclick = () => {
         const curV = getVaultChatIds();
@@ -4580,7 +4632,12 @@ function chatView(cid, title, peerUid) {
     let lastDay = '';
     for (const m of combined) {
       if ((m.hiddenFor || []).includes(me.uid)) continue;
-      if (m.expiresAt && m.expiresAt < Date.now()) continue;
+      if (m.expiresAt && m.expiresAt < Date.now()) {
+        if (!isBotChat && cref && m.id && !m.pendingOffline && (m.senderId === me.uid || (meta.members || []).includes(me.uid))) {
+          cref.collection('messages').doc(m.id).delete().catch(() => {});
+        }
+        continue;
+      }
       const ms = tsMs(m.createdAt) || m.createdAtMs;
       if (ms) { const dl = dayLabel(ms); if (dl !== lastDay) { lastDay = dl; items.push(`<div class="daysep"><span>${esc(dl)}</span></div>`); } }
 
