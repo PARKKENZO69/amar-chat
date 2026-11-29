@@ -5325,5 +5325,34 @@ function chatView(cid, title, peerUid) {
   side(); wide.addEventListener('change', side);
 })();
 </script>
+<script>
+/* TURN test: ঠিকানার শেষে ?turntest দিলে চলে। password দেখায় না। */
+if (location.search.includes('turntest')) {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;padding:16px;background:#111;color:#fff;border-radius:12px;font:16px sans-serif;text-align:center';
+  box.textContent = 'TURN test: login thakle ektu opekkha koro...';
+  document.body.appendChild(box);
+  const stop = auth.onAuthStateChanged(async user => {
+    if (!user) return;
+    stop();
+    try {
+      let readErr = '';
+      try {
+        const d = await db.collection('config').doc('turn').get();
+        if (!d.exists) readErr = 'turn document nai';
+        else if (!d.data().username || !d.data().credential) readErr = 'username ba credential ghor nai / naam bhul';
+      } catch (e) { readErr = 'porte parche na: ' + (e.code || e.message); }
+      if (readErr) { box.textContent = 'RESULT A: ' + readErr; return; }
+      const pc = new RTCPeerConnection({ ...(await getRtcCfg(true)), iceTransportPolicy: 'relay' });
+      let ok = false, code = '';
+      pc.onicecandidate = e => { if (e.candidate) ok = true; };
+      pc.onicecandidateerror = e => { code = e.errorCode; };
+      pc.createDataChannel('t');
+      await pc.setLocalDescription(await pc.createOffer());
+      setTimeout(() => { box.textContent = ok ? 'RESULT B: TURN kaj korche' : 'RESULT C: TURN kaj korche na ' + code; pc.close(); }, 12000);
+    } catch (e) { box.textContent = 'RESULT D: ' + e.message; }
+  });
+}
+</script>
 </body>
 </html>
