@@ -2256,7 +2256,7 @@ function fmtStatus(p, canSee = true) {
   if (isOnline(p)) return tr('online');
   const d = p.lastSeen?.toDate?.();
   if (!d) return '';
-  return `${tr('lastSeen')} ${dayLabel(d.getTime())} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${tr('lastSeen')} ${dayLabel(d.getTime())} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true })}`;
 }
 
 window.addEventListener('offline', () => toast('You are offline. Messages will queue and send when online.'));
@@ -4708,7 +4708,7 @@ function chatView(cid, title, peerUid) {
       if (ms) { const dl = dayLabel(ms); if (dl !== lastDay) { lastDay = dl; items.push(`<div class="daysep"><span>${esc(dl)}</span></div>`); } }
 
       const mine = m.senderId === me.uid, isBotMsg = m.senderId === AI_BOT_ID, d = m.createdAt?.toDate?.() || (m.createdAtMs ? new Date(m.createdAtMs) : null);
-      const tm = d ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '';
+      const tm = d ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true }) : '';
       const img = safeMedia(m.image), aud = safeMedia(m.audio), fileObj = m.file && safeMedia(m.file.dataUrl) ? m.file : null;
       const isStarred = starredIds.has(m.id);
       const isOpenedOnce = m.viewOnce && Array.isArray(m.viewedByOnce) && m.viewedByOnce.includes(me.uid);
