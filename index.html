@@ -523,9 +523,8 @@
   .filecard .fname{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .filecard .fsize{font-size:11px;color:var(--sub)}
 
-  .quickchips,.tonebar{display:flex;gap:6px;padding:6px 10px;overflow-x:auto;background:var(--bar);border-top:1px solid var(--bd);scrollbar-width:none;align-items:center}
-  .quickchips::-webkit-scrollbar,.tonebar::-webkit-scrollbar{display:none}
-  .qchip{background:var(--chip);color:var(--chipt);border:0;border-radius:999px;padding:5px 11px;font-size:11.5px;font-weight:600;white-space:nowrap;cursor:pointer;flex:none}
+  .tonebar{display:flex;gap:6px;padding:6px 10px;overflow-x:auto;background:var(--bar);border-top:1px solid var(--bd);scrollbar-width:none;align-items:center}
+  .tonebar::-webkit-scrollbar{display:none}
   .tchip{background:var(--inbg);color:var(--text);border:1px solid var(--bd);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;flex:none}
   .tchip:hover{border-color:var(--g);color:var(--g)}
   .tchip.on{background:var(--g);color:#fff;border-color:var(--g)}
@@ -656,8 +655,8 @@ header button{border-radius:12px}
 .row:hover{background:var(--rowact)}
 .feedcard,.card,.mbox{border-radius:18px;box-shadow:var(--elev-1)}
 .feedcard{padding:15px;margin:12px;border-color:rgba(148,163,184,.2)}
-.feedacts button,.qchip,.tchip,.chip{transition:transform .15s ease,background .15s ease}
-.feedacts button:active,.qchip:active,.tchip:active,.chip:active{transform:scale(.97)}
+.feedacts button,.tchip,.chip{transition:transform .15s ease,background .15s ease}
+.feedacts button:active,.tchip:active,.chip:active{transform:scale(.97)}
 .b{border-radius:18px;padding:10px 13px;box-shadow:0 2px 8px rgba(15,23,42,.055)}
 .b.me{border-bottom-right-radius:6px}
 .b:not(.me){border-bottom-left-radius:6px}
@@ -751,6 +750,41 @@ body.dark .moremenu button:focus-visible {
   @media(min-width:760px){#app{margin:0 auto 18px!important;height:calc(100% - 70px)!important}}
   #adSide{display:none}
   @media (min-width:1100px){body{padding-right:320px}#adTop{width:100%}#adSide{display:block;position:fixed;top:70px;right:10px;width:300px;height:250px}}
+</style>
+<style id="polish">
+/* 1) Ek rokom design: sob jaygay theme er rong (--g) */
+header,.mhead{background:linear-gradient(115deg,color-mix(in srgb,var(--g) 62%,#0b1220),var(--g))}
+header.selhdr{background:#1e293b}
+.btn,.fab,.fchip.on{background:var(--g);box-shadow:0 5px 14px color-mix(in srgb,var(--g) 25%,transparent)}
+.btn.sec{background:#475569;box-shadow:none}
+.btn.danger{background:#dc2626;box-shadow:none}
+button,input,textarea,select{font-family:inherit}
+.btn,.modal input,.modal select,.modal textarea{border-radius:12px}
+button:focus-visible{outline:2px solid var(--gl);outline-offset:2px}
+/* 2) Skeleton */
+.sk{pointer-events:none}
+.sk i{display:block;background:linear-gradient(90deg,var(--bd) 25%,color-mix(in srgb,var(--bd) 40%,transparent) 45%,var(--bd) 65%);background-size:300% 100%;animation:skmove 1.3s linear infinite;border-radius:8px}
+.skrow{display:flex;gap:13px;align-items:center;padding:13px 16px}
+.skrow .c{width:46px;height:46px;border-radius:50%;flex:none}
+.skrow div{flex:1}
+.skrow .l1{height:13px;width:42%;margin-bottom:9px}
+.skrow .l2{height:11px;width:70%}
+.skmsg{display:flex;flex-direction:column;gap:10px;padding:14px;width:100%}
+.skmsg i{height:42px;width:58%;border-radius:18px}
+.skmsg i:nth-child(even){align-self:flex-end;width:46%}
+@keyframes skmove{from{background-position:100% 0}to{background-position:0 0}}
+/* 3) Halka animation */
+.list,.msgs{animation:fadein .18s ease}
+.mbox,.menu{animation:popin .18s ease}
+.b.msg-in{animation:popin .22s ease}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@keyframes popin{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+/* 4) Faka screen */
+.estate{padding:56px 24px;text-align:center;color:var(--sub);animation:fadein .2s ease;margin:auto;width:100%}
+.estate .ic{width:84px;height:84px;margin:0 auto 14px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:38px;background:var(--chip)}
+.estate b{display:block;color:var(--text);font-size:16px;margin-bottom:6px}
+.estate span{display:block;font-size:13.5px;line-height:1.5;max-width:280px;margin:0 auto}
+@media (prefers-reduced-motion:reduce){.list,.msgs,.mbox,.menu,.b.msg-in,.estate,.sk i{animation:none}}
 </style>
 </head>
 <body>
@@ -1271,7 +1305,7 @@ function fmtListTime(ms) {
   if (!ms) return '';
   const d = new Date(ms), n = new Date();
   const p = x => String(x).padStart(2, '0');
-  if (d.toDateString() === n.toDateString()) return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  if (d.toDateString() === n.toDateString()) return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   const y = new Date(n); y.setDate(n.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return 'Yesterday';
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
@@ -1329,7 +1363,7 @@ function generateFreeAiReply(userText, userName) {
   }
   if (/\b(koyta baje|ekhon somoy|what time|time now)\b/.test(q)) return `🕒 Ekhon somoy: **${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}**.`;
   if (/\b(aj koto tarikh|aj ki bar|today'?s date|what date|what day)\b/.test(q)) return `📅 Ajke: **${new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}**.`;
-  if (/^(hi|hello|hey|salam|assalamu|aoa|yo|oi|kemon acho|ki obosta|hlw)\b/i.test(q)) return `👋 Hello ${firstName}! Ami **Amar AI**, Amar Chat-er built-in assistant. Ami summary, translation, math, caption, story idea, ba online search diye sahajjo korte pari!`;
+  if (/^(hi|hello|hey|salam|assalamu|aoa|yo|oi|kemon acho|ki obosta|hlw)\b/i.test(q)) return `👋 Hello ${firstName}! Ami **Amar AI**, Amar Chat-er built-in assistant. Ami translation, math, caption, story idea, ba online search diye sahajjo korte pari!`;
   if (/(caption|post|status|story|bio|likhe dao|write|message likh|promo|offer|shop)/i.test(q)) return `✍️ **Idea for you:**\n1. "Fresh vibe, clean look — ✨"\n2. "Fast & reliable service every single day! 💯"\n3. "Notun kichu shuru korar sera somoy ekhoni 🚀"`;
   if (/(tip|tips|advice|motivation|porashona|study|focus|bored|ekgheye)/i.test(q)) return `💡 **Quick Tip:** Ekta boro kajke chhoto chhoto 15-20 minute er step e vag kore nao. Age ektu shuru koro—shuru korlei momentum chole asbe!`;
   if (/(joke|hasir|koutuk|funny|bore)/i.test(q)) return `😄 Ek bondhu arek bondhuke bolche: "Bhai, amar phone ta boro smart!" Arekjon: "Keno?" Bondhu: "Ami 'chhuti' likhte giye 'chhobi' likhsi, ta-o bujhe nise!"`;
@@ -1440,16 +1474,6 @@ async function superAiReply(userText, userName) {
   return fallback;
 }
 
-function buildChatSummary(messagesList) {
-  const clean = (messagesList || []).filter(m => !m.deleted && m.text).slice(-25);
-  if (!clean.length) return 'Kono text message summary korar moto pawa jayni.';
-  const bySender = {};
-  clean.forEach(m => { const who = m.senderName || 'User'; bySender[who] = (bySender[who] || 0) + 1; });
-  const topLines = clean.slice(-5).map(m => `• **${m.senderName || 'User'}:** ${String(m.text).replace(/\s+/g, ' ').slice(0, 95)}`);
-  const partStr = Object.entries(bySender).map(([k, v]) => `${k} (${v})`).join(', ');
-  return `📝 **Chat Summary (${clean.length} msgs):**\n👥 Active: ${partStr}\n\n${topLines.join('\n')}`;
-}
-
 async function translateTextSmart(text, targetLang) {
   const clean = String(text || '').trim();
   if (!clean) return '';
@@ -1464,15 +1488,6 @@ async function translateTextSmart(text, targetLang) {
     }
   } catch (e) {}
   return `[${targetLang.toUpperCase()}] ${clean}`;
-}
-
-function getSmartReplies(lastIncomingText) {
-  const q = String(lastIncomingText || '').toLowerCase();
-  if (!q) return ['Haan, thik ache 👍', 'Kemon acho?', '👋 Hey!'];
-  if (/\?$/.test(q) || /\b(ki|kemon|kothay|kobe|keno|what|how|where|when)\b/.test(q)) return ['Ami bhalo achi, tumi?', 'Haan, bolchi', 'Ektu pore janacchi'];
-  if (/\b(salam|assalamu|hi|hello|hey)\b/.test(q)) return ['Wa Alaikum Assalam 😊', 'Hello! Kemon acho?', 'Hey, ki khobor?'];
-  if (/\b(thank|dhonnobad|shukria)\b/.test(q)) return ['Welcome 😊', 'Kono bapar na!', 'Always here 👍'];
-  return ['Thik ache 👍', 'Bujhlam!', 'Ektu pore kotha boli'];
 }
 
 const URL_RE_SINGLE = /(https?:\/\/[^\s<>"']+)/i;
@@ -2294,7 +2309,7 @@ function verifyView(msg = '', good = false) {
 }
 
 async function route() {
-  $app.innerHTML = '<div class="empty">Loading...</div>';
+  $app.innerHTML = skelList();
   try {
     const d = await db.collection('users').doc(me.uid).get();
     if (d.exists && d.data().username) {
@@ -2964,7 +2979,7 @@ function profileView() {
 function starredView() {
   stop(); currentScreenName = 'starred'; pushSubScreenHistory('starred'); applyTheme();
   const starred = myStarred();
-  $app.innerHTML = `<header><button id="bk">←</button>${esc(tr('starredMenu'))}</header><div class="list" id="sls">${starred.length ? '' : '<div class="empty">No starred messages.</div>'}</div>`;
+  $app.innerHTML = `<header><button id="bk">←</button>${esc(tr('starredMenu'))}</header><div class="list" id="sls">${starred.length ? '' : emptyBox('⭐', 'কোনো starred message নেই')}</div>`;
   document.getElementById('bk').onclick = () => home('chats', false);
   const sls = document.getElementById('sls');
   if (!starred.length) return;
@@ -3322,6 +3337,10 @@ function fetchUserProfileCached(uid, onLoaded) {
   }).catch(() => { delete userProfileFetchedAt[uid]; });
 }
 
+const skelList = () => '<div class="sk" aria-label="Loading">' + '<div class="skrow"><i class="c"></i><div><i class="l1"></i><i class="l2"></i></div></div>'.repeat(6) + '</div>';
+const skelMsgs = () => '<div class="sk skmsg" aria-label="Loading">' + '<i></i>'.repeat(6) + '</div>';
+const emptyBox = (icon, title, sub = '') => `<div class="estate"><div class="ic">${icon}</div><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`;
+
 function home(activeTab = 'chats', showArchived = false, showRequests = false) {
   stop(); currentScreenName = 'home'; ensureRootHistoryAnchor(); applyTheme();
   let allChats = [], statusDocs = [], callLogs = [], feedPosts = [], searchTerm = '';
@@ -3351,7 +3370,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
       <button id="t_calls" class="${activeTab === 'calls' ? 'on' : ''}">${esc(tr('callsTab'))}</button>
     </div>
     <div id="topslot"></div>
-    <div class="list" id="ls"><div class="empty">Loading...</div></div>
+    <div class="list" id="ls">${skelList()}</div>
     <button class="fab" id="fab">+</button>
     <div class="menu" id="mn" style="display:none">
       <div id="m1">${esc(tr('newChat'))}</div>
@@ -3487,7 +3506,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
     };
 
     const renderFeed = () => {
-      if (!feedPosts.length) { ls.innerHTML = '<div class="empty">No posts yet. Share your first update above!</div>'; return; }
+      if (!feedPosts.length) { ls.innerHTML = emptyBox('📝', 'এখনো কোনো post নেই', 'উপরে লিখে প্রথম post দিন।'); return; }
       ls.innerHTML = feedPosts.map(p => {
         const likes = Array.isArray(p.likes) ? p.likes : [];
         const isLiked = likes.includes(me.uid);
@@ -3598,7 +3617,7 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
           }).join('')}
         </div>`;
 
-      if (!valid.length) ls.innerHTML = `${stripHtml}<div class="empty">${esc(tr('noStatus'))}</div>`;
+      if (!valid.length) ls.innerHTML = stripHtml + emptyBox('⭕', tr('noStatus'));
       else {
         ls.innerHTML = stripHtml + valid.map(s => {
           const viewers = Array.isArray(s.viewedBy) ? s.viewedBy : [];
@@ -3617,10 +3636,10 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
 
     if (activeTab === 'calls') {
       topslot.innerHTML = '';
-      if (!callLogs.length) { ls.innerHTML = `<div class="empty">${esc(tr('noCalls'))}</div>`; return; }
+      if (!callLogs.length) { ls.innerHTML = emptyBox('📞', tr('noCalls'), 'Chat খুলে call button চাপলে call হবে।'); return; }
       ls.innerHTML = callLogs.map(c => {
         const dt = c.createdAt?.toDate?.();
-        const tm = dt ? `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}` : '';
+        const tm = dt ? dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : '';
         const isMissed = c.outcome === 'missed' || c.outcome === 'failed';
         const callPhoto = profilePhotoOf(userProfilesCache[c.peerUid]) || '';
         return `<div class="row callrow" data-uid="${esc(c.peerUid)}" data-name="${esc(c.peerName)}" data-vid="${c.isVideo ? '1' : '0'}">
@@ -3813,7 +3832,10 @@ function home(activeTab = 'chats', showArchived = false, showRequests = false) {
     });
 
     if (!filtered.length) {
-      ls.innerHTML = q ? `<div class="empty">${esc(tr('noSearch'))}</div>` : showRequests ? '<div class="empty">No pending message requests.</div>' : showArchived ? `<div class="empty">${esc(tr('noArch'))}</div>` : `<div class="empty">${esc(tr('noChats'))}</div>`;
+      ls.innerHTML = q ? emptyBox('🔍', tr('noSearch'), 'অন্য নাম লিখে খুঁজে দেখুন।')
+        : showRequests ? emptyBox('📨', 'No pending message requests', 'নতুন request এলে এখানে দেখা যাবে।')
+        : showArchived ? emptyBox('📦', tr('noArch'))
+        : emptyBox('💬', 'এখনো কোনো chat নেই', 'নিচের + button চেপে নতুন chat শুরু করুন।');
       return;
     }
 
@@ -4080,7 +4102,7 @@ function openChatSearchModal(msgs, onJump) {
 
 function openForwardModal(payload) {
   const modal = document.createElement('div'); modal.className = 'modal';
-  modal.innerHTML = `<div class="mbox"><div class="mhead"><span>↪️ ${esc(tr('forwardBtn'))}</span><button id="fcl">✕</button></div><div class="mbody" id="fls"><div class="hint">Loading...</div></div></div>`;
+  modal.innerHTML = `<div class="mbox"><div class="mhead"><span>↪️ ${esc(tr('forwardBtn'))}</span><button id="fcl">✕</button></div><div class="mbody" id="fls">${skelList()}</div></div>`;
   document.body.appendChild(modal);
   modal.querySelector('#fcl').onclick = () => modal.remove();
   modal.onclick = e => { if (e.target === modal) modal.remove(); };
@@ -4351,16 +4373,14 @@ function chatView(cid, title, peerUid) {
   $app.innerHTML = `
     <div id="hdrslot"></div>
     <div id="pinslot"></div>
-    <div class="msgs" id="ms"><div class="empty">Loading...</div></div>
+    <div class="msgs" id="ms">${skelMsgs()}</div>
     <button class="tobot" id="tobot" style="display:none" title="Latest">⬇</button>
     <div class="tonebar" id="tonebar">
       <button type="button" class="tchip" id="t_silent" title="Silent Send (No Notification Sound)">🤫 Silent: OFF</button>
       <button type="button" class="tchip" id="t_ttl" title="Self-Destruct Timer for Next Message">🔥 Timer: OFF</button>
       <button type="button" class="tchip" id="t_sticker" title="Quick Sticker Pack">🏷 Stickers</button>
       <button type="button" class="tchip" id="t_tone" title="AI Tone Rewrite">✨ AI Rewrite</button>
-      <button type="button" class="tchip" id="t_summ" title="AI Chat Summary">📝 Summary</button>
     </div>
-    <div class="quickchips" id="qchips"></div>
     <div class="mentionpop" id="mpop" style="display:none"></div>
     <div class="replybar" id="rbar"><span class="rtxt" id="rtxt"></span><button id="rcncl" title="Cancel">✕</button></div>
     <div class="recbar" id="recbar"><span>🔴 Recording... <span id="rectm">0:00</span></span><span style="flex:1"></span><button class="cncl" id="reccncl">${esc(tr('cancelBtn'))}</button><button class="stop" id="recstop">${esc(tr('sendBtn'))}</button></div>
@@ -4429,30 +4449,6 @@ function chatView(cid, title, peerUid) {
       setDraft(cid, inp.value);
       modal.remove();
       inp.focus();
-    });
-  };
-
-  document.getElementById('t_summ').onclick = () => toast(buildChatSummary(msgs));
-
-  const renderSmartChips = () => {
-    const qc = document.getElementById('qchips');
-    if (!qc) return;
-    if (isBotChat) {
-      const prompts = ['Amar Chat er owner ke?', 'Aj koto tarikh?', 'Ekta joke bolo', 'Write a cool status caption'];
-      qc.innerHTML = prompts.map(p => `<button type="button" class="qchip" data-q="${esc(p)}">${esc(p)}</button>`).join('');
-    } else {
-      const lastIn = [...msgs].reverse().find(m => m.senderId !== me.uid && !m.deleted && m.text);
-      const suggestions = getSmartReplies(lastIn?.text || '');
-      qc.innerHTML = suggestions.map(s => `<button type="button" class="qchip" data-q="${esc(s)}">${esc(s)}</button>`).join('');
-    }
-    qc.querySelectorAll('.qchip').forEach(btn => {
-      btn.onclick = () => {
-        const inp = document.getElementById('tx');
-        if (!inp) return;
-        inp.value = btn.dataset.q;
-        setDraft(cid, inp.value);
-        inp.focus();
-      };
     });
   };
 
@@ -4778,7 +4774,11 @@ function chatView(cid, title, peerUid) {
         </div>`);
     }
 
-    $ms.innerHTML = items.length ? (loadOldHtml + items.join('')) : `<div class="empty">${isBotChat ? '👋 Say Hi to Amar AI!' : 'No messages yet. Say Hi!'}</div>`;
+    $ms.innerHTML = items.length ? (loadOldHtml + items.join('')) : (isBotChat ? emptyBox('🤖', 'Amar AI-কে Hi বলুন') : emptyBox('👋', 'এখনো কোনো message নেই', 'Hi লিখে কথা শুরু করুন।'));
+
+    const ids = [...$ms.querySelectorAll('.b[data-id]')];
+    if ($ms.seenIds) { const fresh = ids.filter(el => !$ms.seenIds.has(el.dataset.id)); if (fresh.length <= 3) fresh.forEach(el => el.classList.add('msg-in')); }
+    $ms.seenIds = new Set(ids.map(el => el.dataset.id));
 
     // Slide to reply: phone e angul diye, PC te mouse diye message dan dike tano.
     $ms.querySelectorAll('.b[data-id]').forEach(msgEl => {
@@ -4987,7 +4987,6 @@ function chatView(cid, title, peerUid) {
     });
 
     if (wasBottom) scrollBot();
-    renderSmartChips();
   };
 
   const setTyping = on => {
