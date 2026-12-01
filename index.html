@@ -831,46 +831,7 @@ const TURN_URLS = [
 
 /* ---------- SELF-CONTAINED PWA + ICON BOOTSTRAP ---------- */
 (function bootstrapProjectAssets() {
-  try {
-    const ic = document.createElement('canvas');
-    ic.width = 192; ic.height = 192;
-    const ctx = ic.getContext('2d');
-    if (ctx) {
-      const grad = ctx.createLinearGradient(0, 0, 192, 192);
-      grad.addColorStop(0, '#0f766e');
-      grad.addColorStop(1, '#14b8a6');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.roundRect(0, 0, 192, 192, 44);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 84px Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('A', 96, 102);
-      const pngUrl = ic.toDataURL('image/png');
-      const fav = document.getElementById('favIconLink');
-      const apl = document.getElementById('appleIconLink');
-      if (fav) fav.href = pngUrl;
-      if (apl) apl.href = pngUrl;
-    }
-  } catch (e) {}
 
-  try {
-    const manifestObj = {
-      name: 'Amar Chat Ultra',
-      short_name: 'Amar Chat',
-      display: 'standalone',
-      start_url: '.',
-      background_color: '#0f766e',
-      theme_color: '#0f766e',
-      icons: []
-    };
-    const blob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
-    const mUrl = URL.createObjectURL(blob);
-    const mLink = document.getElementById('manifestLink');
-    if (mLink) mLink.href = mUrl;
-  } catch (e) {}
 })();
 
 if (!window.firebase) {
@@ -1874,24 +1835,30 @@ function startRingtone() {
 }
 function stopRingtone() { if (ringtoneInterval) { clearInterval(ringtoneInterval); ringtoneInterval = null; } }
 
+/* ---------- Install button (PWA) ---------- */
+let installEvent = null;
+const hideInstall = () => document.getElementById('installBar')?.remove();
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installEvent = e; hideInstall();
+  const bar = document.createElement('div');
+  bar.id = 'installBar';
+  bar.style.cssText = 'position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:110;display:flex;gap:6px;align-items:center;background:var(--g);color:#fff;border-radius:999px;padding:6px 8px 6px 16px;box-shadow:0 10px 28px #0005;white-space:nowrap';
+  bar.innerHTML = '<button type="button" id="installGo" style="background:none;border:0;color:#fff;font-weight:700;font-size:13.5px;cursor:pointer">📲 Install app</button><button type="button" id="installNo" aria-label="Close" style="background:#ffffff2b;border:0;color:#fff;border-radius:50%;width:28px;height:28px;cursor:pointer">✕</button>';
+  document.body.appendChild(bar);
+  bar.querySelector('#installNo').onclick = hideInstall;
+  bar.querySelector('#installGo').onclick = async () => {
+    hideInstall();
+    const ev = installEvent; installEvent = null;
+    if (ev) { ev.prompt(); await ev.userChoice; }
+  };
+});
+window.addEventListener('appinstalled', hideInstall);
+
 let swReg = null;
 async function initNotifications() {
   try {
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      const swCode = `
-        self.addEventListener('install', () => self.skipWaiting());
-        self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
-        self.addEventListener('notificationclick', e => {
-          e.notification.close();
-          e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-            if (list.length) return list[0].focus();
-            return clients.openWindow('./');
-          }));
-        });
-      `;
-      const swBlob = new Blob([swCode], { type: 'application/javascript' });
-      const swUrl = URL.createObjectURL(swBlob);
-      swReg = await navigator.serviceWorker.register(swUrl).catch(() => null);
+      swReg = await navigator.serviceWorker.register('pwa-sw.js').catch(e => { console.warn('SW failed:', e.message); return null; });
     }
   } catch (e) {}
   const ask = async () => {
