@@ -842,6 +842,10 @@ firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
 const storage = firebase.storage ? firebase.storage() : null;
+if (auth.signOut) {
+  const rawSignOut = auth.signOut.bind(auth);
+  auth.signOut = async () => { await Promise.race([unregisterPush(), new Promise(r => setTimeout(r, 2500))]); return rawSignOut(); };
+}
 
 window.amarAiReady = true;
 const MAX_FREE_MEDIA_CHARS = 620000;
@@ -1748,7 +1752,7 @@ async function directSendToFirestore(targetChatId, payload, fallbackMeta = {}) {
     ? Date.now() + payload.ttlSec * 1000
     : ((meta.disappearHours || 0) > 0 ? Date.now() + meta.disappearHours * 3600000 : null);
 
-  await cref.collection('messages').add({
+  const sentRef = await cref.collection('messages').add({
     senderId: me.uid,
     senderName: myName(),
     text: payload.text || null,
@@ -1799,6 +1803,7 @@ async function directSendToFirestore(targetChatId, payload, fallbackMeta = {}) {
   };
   if (Object.keys(unread).length) patch.unread = unread;
   await cref.set(patch, { merge: true });
+  if (!payload.silent) notifyPush({ type: 'msg', chatId: targetChatId, msgId: sentRef.id });
 }
 
 function startBackgroundQueues() {
@@ -1854,6 +1859,34 @@ window.addEventListener('beforeinstallprompt', e => {
 });
 window.addEventListener('appinstalled', hideInstall);
 
+/* ---------- PUSH NOTIFICATION (app bondho thakleo) ---------- */
+const PUSH_SERVER = 'https://holy-flower-b10bamar-chat-push.shahariarsifatpranta.workers.dev';
+const VAPID_PUBLIC_KEY = 'BKKl9E3FnYdqmr5L2I03lPIz4FVU5z6Eb_lKrmtb3VV7SKuXBVTvk7FDH4nTxjyDZv58rqlF-X7fonqMdgY2C9s';
+let pushToken = null;
+async function registerPush() {
+  try {
+    if (!me || !window.firebase?.messaging || !('Notification' in window) || Notification.permission !== 'granted' || !('serviceWorker' in navigator)) return;
+    if (!(await navigator.serviceWorker.getRegistration())) await navigator.serviceWorker.register('pwa-sw.js');
+    const reg = await navigator.serviceWorker.ready;
+    const token = await firebase.messaging().getToken({ vapidKey: VAPID_PUBLIC_KEY, serviceWorkerRegistration: reg });
+    if (!token || !me) return;
+    await privRef().set({ fcmTokens: firebase.firestore.FieldValue.arrayUnion(token) }, { merge: true });
+    pushToken = token;
+  } catch (e) { console.warn('Push setup failed:', e.code || e.message); }
+}
+async function unregisterPush() {
+  if (!pushToken || !me) return;
+  const token = pushToken; pushToken = null;
+  try { await privRef().set({ fcmTokens: firebase.firestore.FieldValue.arrayRemove(token) }, { merge: true }); } catch (e) {}
+}
+async function notifyPush(info) {
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (!idToken) return;
+    await fetch(PUSH_SERVER, { method: 'POST', headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' }, body: JSON.stringify(info), keepalive: true });
+  } catch (e) {} // notification na gele-o message/call cholbe
+}
+
 let swReg = null;
 async function initNotifications() {
   try {
@@ -1863,6 +1896,7 @@ async function initNotifications() {
   } catch (e) {}
   const ask = async () => {
     try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch (e) {}
+    registerPush();
   };
   document.addEventListener('click', ask, { once: true });
 }
@@ -2134,6 +2168,7 @@ async function startCall(peerUid, peerName, isVideo) {
     const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: !!isVideo });
     await pc.setLocalDescription(offer);
     await callDoc.update({ status: 'ringing', offer: { type: offer.type, sdp: offer.sdp } });
+    notifyPush({ type: 'call', callId: callDoc.id });
     callUnsubs.push(callDoc.onSnapshot(async snap => {
       if (!snap.exists || !pc || isSettingRemote) return;
       const d = snap.data();
@@ -2147,7 +2182,7 @@ async function startCall(peerUid, peerName, isVideo) {
       }
     }, () => {}));
     const myCallId = callDoc.id;
-    ringTimer = setTimeout(() => { if (activeCallId === myCallId && pc && !pc.remoteDescription) { if (currentCallMeta) currentCallMeta.outcome = 'missed'; endCall(true); } }, 40000);
+    ringTimer = setTimeout(() => { if (activeCallId === myCallId && pc && !pc.remoteDescription) { if (currentCallMeta) currentCallMeta.outcome = 'missed'; endCall(true); } }, 55000); // notification theke app khulte somoy lage
   } catch (e) {
     if (activeCallId !== callDoc.id) return;
     toast('Call error: ' + (e.message || 'Check mic/camera permission'));
@@ -3190,11 +3225,12 @@ async function sendStatusReply(statusObj, replyText) {
     acceptedBy: { [me.uid]: true },
     lastMessage: `Story reply: ${clean}`, lastSender: me.uid, unread: { [statusObj.uid]: FV.increment(1) }, updatedAt: FV.serverTimestamp()
   }, { merge: true });
-  await db.collection('chats').doc(cid).collection('messages').add({
+  const replyRef = await db.collection('chats').doc(cid).collection('messages').add({
     senderId: me.uid, senderName: myName(), text: clean,
     replyTo: { id: statusObj.id, senderName: statusObj.userName || 'Story', preview: `Story: ${statusObj.text}` },
     reactions: {}, hiddenFor: [], edited: false, deleted: false, deliveredTo: [me.uid], seenBy: [me.uid], createdAt: FV.serverTimestamp()
   });
+  notifyPush({ type: 'msg', chatId: cid, msgId: replyRef.id });
   toast('Reply sent');
 }
 
@@ -4082,7 +4118,7 @@ function openForwardModal(payload) {
       el.onclick = async () => {
         const target = items.find(x => x.id === el.dataset.id), FV = firebase.firestore.FieldValue, unread = {};
         (target.members || []).forEach(u => { if (u !== me.uid) unread[u] = FV.increment(1); });
-        await db.collection('chats').doc(target.id).collection('messages').add({
+        const fwdRef = await db.collection('chats').doc(target.id).collection('messages').add({
           senderId: me.uid, senderName: myName(), text: payload.text || null, image: payload.image || null,
           audio: payload.audio || null, audioMime: payload.audioMime || null, audioDuration: payload.audioDuration || null,
           file: payload.file || null, forwarded: true, reactions: {}, hiddenFor: [], edited: false, deleted: false,
@@ -4092,6 +4128,7 @@ function openForwardModal(payload) {
           lastMessage: payload.file ? `📎 ${payload.file.name || 'File'}` : (payload.audio ? '🎤 Voice message' : (payload.image ? '📷 Photo' : payload.text)),
           lastSender: me.uid, unread, updatedAt: FV.serverTimestamp()
         }, { merge: true });
+        notifyPush({ type: 'msg', chatId: target.id, msgId: fwdRef.id });
         modal.remove(); toast('Forwarded');
       };
     });
